@@ -1,4 +1,5 @@
 "use client";
+import SkipWelcomeSetting from "./SkipWelcomeSetting";
 
 import { useState } from "react";
 import { nanoid } from "nanoid";
@@ -48,6 +49,8 @@ export default function LandingPageEditor({ form, onChange, onChooseImage }: {
   let issue = "";
   try { validateLanding(cover, true); } catch (error) { issue = error instanceof Error ? error.message : "Review the landing page before publishing."; }
   return <section aria-label="Landing page designer" className="space-y-6">
+    <SkipWelcomeSetting form={form} onChange={onChange} />
+    {!form.settings.skipWelcome && <>
     <div><h2 className="text-xl font-semibold">Earn the first answer.</h2><p className="mt-2 text-sm leading-relaxed text-slate-600">Start with a clear promise. Add only the context people need to feel ready, then let the quiz do the work.</p></div>
     <label className="flex items-center gap-3 text-sm font-medium"><input type="checkbox" checked={cover.enabled} onChange={event => update({ enabled: event.target.checked })}/>Customize landing page</label>
     {!cover.enabled ? <p className="rounded-xl bg-stone-50 p-4 text-sm text-slate-600">Visitors see a short introduction using your quiz title and description. Your custom landing content stays saved while switched off.</p> : <>
@@ -72,5 +75,6 @@ export default function LandingPageEditor({ form, onChange, onChooseImage }: {
       {issue && <p role="status" className="rounded-xl bg-amber-50 p-4 text-sm text-amber-900">Before publishing: {issue}</p>}
     </>}
     <details className="rounded-xl border p-4"><summary className="cursor-pointer font-semibold">Preview landing page</summary><div className="mt-4 space-y-4"><div className="flex flex-wrap items-center gap-2"><button type="button" className="hq-secondary" aria-pressed={previewWidth === "wide"} onClick={() => setPreviewWidth("wide")}>Available width</button><button type="button" className="hq-secondary" aria-pressed={previewWidth === "phone"} onClick={() => setPreviewWidth("phone")}>Phone width</button></div><p className="text-xs text-slate-500">Design preview only. Starting here creates no response.</p>{previewMessage && <p role="status" className="text-sm text-green-800">{previewMessage}</p>}<div className="hq-player mx-auto rounded-xl p-3" style={{ ...quizThemeStyle(form.theme), maxWidth: previewWidth === "phone" ? 390 : "100%" }}><QuizLanding form={form} busy={false} onStart={() => setPreviewMessage("The start action works. Use Save & preview to try the complete quiz.")}/></div></div></details>
+    </>}
   </section>;
 }

@@ -44,7 +44,8 @@ function PreviewContent({ form, step, questionId, resultId }: { form: FormSchema
   const [answers, setAnswers] = useState<Answers>({});
   const [message, setMessage] = useState("");
   const questions = orderedQuestions(form);
-  const question = questions.find(item => item.id === questionId) || questions[0];
+  const opening = step === 0 || step === 3 || step === 5;
+  const question = opening && form.settings.skipWelcome ? questions.find(item => item.type !== "hidden") : questions.find(item => item.id === questionId) || questions[0];
   const index = question ? questions.findIndex(item => item.id === question.id) : -1;
   const result = appearanceResult(form, resultId);
   const tier = form.outcomeTiers.find(item => item.id === resultId) || form.outcomeTiers[0];
@@ -52,7 +53,7 @@ function PreviewContent({ form, step, questionId, resultId }: { form: FormSchema
   const tierCtaLabel = tier?.ctaText || form.endingPage?.buttonText || "Continue";
   const theme = quizThemeStyle(form.theme);
   const resultPreview = step === 2;
-  const welcomePreview = step === 0 || step === 3 || step === 5;
+  const welcomePreview = opening && !form.settings.skipWelcome;
   const quietAction = () => setMessage("Appearance preview only. Use the header Preview button to test the complete journey.");
   return <div className="basic-preview-frame">
     <p className="basic-help">{resultPreview ? "Appearance preview · this does not demonstrate a matching answer path." : "Visitor preview · answers stay in this panel and are not saved."}</p>

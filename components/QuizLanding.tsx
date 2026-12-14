@@ -27,20 +27,26 @@ export default function QuizLanding({ form, busy, error, onStart, resume }: Quiz
     {resume && <button type="button" disabled={busy} className="hq-primary" onClick={resume.onResume}>{resume.label}<ArrowRight size={16} aria-hidden="true"/></button>}
     <button type="button" disabled={busy} className={resume ? "hq-secondary" : "hq-primary"} onClick={onStart}>{busy ? "Preparing…" : resume ? "Start over" : label}<ArrowRight size={16} aria-hidden="true"/></button>
   </div>;
+  if (form.settings.skipWelcome && resume) {
+    return <div className="space-y-4">
+      {error && <p role="alert" className="hq-error">{error}</p>}
+      {actions()}
+    </div>;
+  }
   return <div className="@container/landing space-y-6 text-left" data-landing-layout={cover?.layout || "compact"}>
     <section className={`${card} ${split ? "grid @min-[700px]/landing:grid-cols-2" : ""}`} style={{ backgroundColor: "var(--hq-card, #fff)" }}>
-      {image && <img src={image} alt={cover?.imageAlt || "Quiz cover"} className={split ? "h-64 w-full object-cover @min-[700px]/landing:h-full @min-[700px]/landing:min-h-96" : "h-56 w-full object-cover sm:h-72"}/>}
-      <div className="min-w-0 p-6 sm:p-10 lg:p-12">
-        <p className="mb-5 text-xs font-semibold uppercase tracking-[.16em]" style={{ color: "var(--hq-primary)" }}>{form.marketing?.kind === "scorecard" ? "Your personalized assessment" : form.marketing ? "Find your next step" : "A little curiosity goes a long way"}</p>
+      {image && <img src={image} alt={cover?.imageAlt || "Quiz cover"} className={split ? "h-[min(24svh,16rem)] w-full object-cover @min-[700px]/landing:h-full @min-[700px]/landing:min-h-96" : "h-[min(25svh,18rem)] w-full object-cover"}/>}
+      <div className="min-w-0 p-5 sm:p-8 lg:p-10">
+        <p className="mb-3 text-xs font-semibold uppercase tracking-[.16em]" style={{ color: "var(--hq-primary)" }}>{form.marketing?.kind === "scorecard" ? "Your personalized assessment" : form.marketing ? "Find your next step" : "A little curiosity goes a long way"}</p>
         <h1 className="break-words text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">{cover?.title || form.title}</h1>
-        {(cover?.subtitle || form.description) && <p className="mt-5 break-words whitespace-pre-line leading-relaxed opacity-75">{cover?.subtitle || form.description}</p>}
-        <div className="mt-7 flex flex-wrap gap-x-5 gap-y-2 text-sm opacity-65">
+        {(cover?.subtitle || form.description) && <p className="mt-3 break-words whitespace-pre-line leading-relaxed opacity-75">{cover?.subtitle || form.description}</p>}
+        <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm opacity-65">
           {cover?.showQuestionCount !== false && <span>{questionCount} {questionCount === 1 ? "question" : "questions"}</span>}
           {Boolean(cover?.estimatedMinutes && cover.estimatedMinutes > 0) && <span>About {cover!.estimatedMinutes} {cover!.estimatedMinutes === 1 ? "minute" : "minutes"}</span>}
         </div>
         {error && <p role="alert" className="hq-error mt-5">{error}</p>}
         {form.capture?.enabled && form.capture.required && <p className="mt-5 text-sm opacity-70">Contact details are required to view your results. Marketing emails are optional.</p>}
-        <div className="mt-8">{actions()}</div>
+        <div className="mt-5">{actions()}</div>
       </div>
     </section>
     {cover?.sections?.map(section => {

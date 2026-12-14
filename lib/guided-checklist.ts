@@ -91,7 +91,7 @@ export function buildGuidedChecklist(form: FormSchemaType): GuidedChecklistItem[
       ...(target && resolveGuidedChecklistTarget(form, target) ? { target } : issue.path[0] === "coverPage" ? { reviewSection: "promise" as const } : {}),
     });
   });
-  try { validateLanding(form.coverPage, true); }
+  try { validateLanding(form.coverPage, !form.settings.skipWelcome); }
   catch (error) { items.push({ id: JSON.stringify(["publish", "landing"]), level: "blocker", source: "publish", reviewSection: "promise", message: error instanceof Error ? error.message : "Review your landing page before publishing." }); }
   // Invalid duplicate IDs already require advanced review; do not render duplicate
   // keyed actions or invent an exact target for those ambiguous controls.

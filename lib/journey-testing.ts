@@ -59,7 +59,7 @@ export function inspectConversation(form: FormSchemaType): ConversationInspectio
   const issues: ConversationIssue[] = [];
   const add = (id: string, severity: ConversationIssue["severity"], target: ConversationTarget, message: string, questionId?: string) => issues.push({ id, severity, target, message, ...(questionId ? { questionId } : {}) });
   if (!form.title.trim()) add("quiz-title", "error", "promise", "Give your quiz a title.");
-  if (form.coverPage?.enabled) {
+  if (!form.settings.skipWelcome && form.coverPage?.enabled) {
     if (!form.coverPage.title.trim()) add("cover-title", "error", "promise", "Add the opening promise people will see before starting.");
     if (!form.coverPage.buttonText.trim()) add("cover-button", "error", "promise", "Add a label to the start button.");
     if (!form.coverPage.subtitle?.trim()) add("cover-context", "note", "promise", "Explain what someone will learn by completing this quiz.");

@@ -72,6 +72,15 @@ async function run() {
     await page.getByRole("button", { name: "Back", exact: true }).tap();
     await assertQuestionAtTop("Pick all that apply");
     assert.equal(await page.getByRole("checkbox", { name: "One option" }).isChecked(), true);
+    await continueButton.waitFor();
+    await page.getByRole("button", { name: "Back", exact: true }).tap();
+    await assertQuestionAtTop("Pick a starting point");
+    await continueButton.tap();
+    await assertQuestionAtTop("Pick all that apply");
+    await continueButton.tap();
+    await page.getByText("Correct!", { exact: true }).waitFor();
+    await continueButton.tap();
+    await assertQuestionAtTop("One last question");
     console.log(`PASS ${browserName}: published mobile quiz scrolls to each question after auto-advance, Continue, and Back`);
   } finally {
     await owner.request.delete(base + "/api/forms/" + id, { headers });
