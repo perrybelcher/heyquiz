@@ -11,7 +11,8 @@ import { webhookUrl, sendHttps, type Sender, type HttpResult } from "./http";
 import {
   readRecord,
   writeRecord,
-  listRecords,
+  recordPage,
+  recordPages,
   ConflictError,
   type StoredRecord,
 } from "../records";
@@ -41,9 +42,10 @@ export function integrationView(
   };
 }
 export async function connections(formId: string, owner: string) {
-  return (await listRecords<IntegrationConfig>("integrations", owner)).filter(
-    (r) => r.payload.formId === formId,
-  );
+  const rows: StoredRecord<IntegrationConfig>[] = [];
+  for await (const page of recordPages<IntegrationConfig>("integrations", owner, { formId }))
+    rows.push(...page);
+  return rows;
 }
 export async function ownedConnection(
   id: string,
@@ -200,7 +202,7 @@ async function enqueue(
   const id = createHash("sha256")
     .update(`${row.id}:${result.id}`)
     .digest("hex");
-  if (await readRecord("deliveries", id)) return;
+  if (await readRecord("deliveries", id)) return id;
   const skipped = c.consentOnly && !result.contact.marketingConsent;
   const job: DeliveryJob = {
     id,
@@ -223,13 +225,31 @@ async function enqueue(
   } catch (error) {
     if (!(await readRecord("deliveries", id))) throw error;
   }
+  return id;
 }
 export async function enqueueSubmission(
   owner: string,
   result: QuizSubmissionResult,
 ) {
-  for (const c of await connections(result.formId, owner))
-    await enqueue(c, result);
+  const ids: string[] = [];
+  for (const c of await connections(result.formId, owner)) {
+    const id = await enqueue(c, result);
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+
+// Only the saved response that triggered the callback may create work here.
+// Re-read after contact capture so neither stale nor caller-provided data is sent.
+export async function dispatchSubmission(
+  owner: string, formId: string, responseId: string, sender: Sender = sendHttps,
+) {
+  if (!deliveryAllowed()) return;
+  const row = await readRecord<QuizSubmissionResult>("submissions", responseId);
+  if (!row || row.owner_id !== owner || row.payload.id !== responseId ||
+      row.payload.formId !== formId || !row.payload.contact) return;
+  const ids = await enqueueSubmission(owner, row.payload);
+  await inBatches(ids, id => deliver(id, owner, sender));
 }
 export async function createTest(
   formId: string,
@@ -417,9 +437,10 @@ export async function deliver(
       },
       row.version,
     );
-  } catch {
-    return;
-  } // Another worker claimed the same version.
+  } catch (error) {
+    if (error instanceof ConflictError) return; // Another worker claimed the same version.
+    throw error;
+  }
   const c = connection.payload;
   try {
     await requireRetainedSource(j, owner);
@@ -630,50 +651,92 @@ export async function retryDelivery(formId: string, owner: string, id: string) {
   );
 }
 export async function deliveryHistory(formId: string, owner: string) {
-  return (await listRecords<DeliveryJob>("deliveries", owner))
-    .filter((r) => r.payload.formId === formId)
-    .sort((a, b) => b.payload.createdAt.localeCompare(a.payload.createdAt))
-    .slice(0, 100)
-    .map(({ payload: { event, ...job } }) => ({
-      ...job,
-      responseId: event.responseId,
-    }));
+  const latest: StoredRecord<DeliveryJob>[] = [];
+  for await (const page of recordPages<DeliveryJob>("deliveries", owner, { formId, limit: 100 })) {
+    latest.push(...page);
+    latest.sort((a, b) => b.payload.createdAt.localeCompare(a.payload.createdAt));
+    latest.splice(100);
+  }
+  return latest.map(({ payload: { event, ...job } }) => ({
+    ...job,
+    responseId: event.responseId,
+  }));
 }
+
+async function inBatches<T>(items: T[], work: (item: T) => Promise<void>) {
+  for (let i = 0; i < items.length; i += 5) {
+    const results = await Promise.allSettled(items.slice(i, i + 5).map(work));
+    const failed = results.find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+}
+
+// IDs are not chronological. Wrap on an empty page to catch late capture and
+// interrupted callbacks behind the cursor, even when the database caps pages.
+async function scan<T>(
+  scope: string,
+  page: (after?: string) => Promise<StoredRecord<T>[]>,
+  process: (rows: StoredRecord<T>[]) => Promise<string | undefined>,
+) {
+  const id = "lead-scan-" + createHash("sha256").update(scope).digest("hex");
+  const saved = await readRecord<{ after: string }>("meta", id);
+  const after = saved?.payload.after;
+  let rows = await page(after);
+  if (!rows.length && after) rows = await page();
+  const next = await process(rows) ?? "";
+  if (next === (after ?? "")) return;
+  try {
+    await writeRecord("meta", id, "system", { after: next }, saved?.version ?? 0);
+  } catch (error) {
+    // A concurrent run advanced this cursor. Jobs have deterministic IDs.
+    if (!(error instanceof ConflictError)) throw error;
+  }
+}
+
+async function reconcile(owner?: string, formId?: string) {
+  await scan<IntegrationConfig>(
+    JSON.stringify(["connections", owner, formId]),
+    after => recordPage("integrations", owner, { enabled: true, formId, after, limit: 5 }),
+    async configs => {
+      await inBatches(configs, async config => {
+        await scan<QuizSubmissionResult>(
+          JSON.stringify(["contacts", config.owner_id, config.id]),
+          after => recordPage("submissions", config.owner_id, {
+            formId: config.payload.formId, contactOnly: true, after, limit: 10,
+          }),
+          async submissions => {
+            for (const row of submissions)
+              if (row.id === row.payload.id) await enqueue(config, row.payload);
+            return submissions.at(-1)?.id;
+          },
+        );
+      });
+      return configs.at(-1)?.id;
+    },
+  );
+}
+
 export async function dispatch(
   owner?: string,
   formId?: string,
   sender: Sender = sendHttps,
 ) {
   if (!deliveryAllowed()) return { processed: 0, disabled: true };
-  const configs = (
-    await listRecords<IntegrationConfig>("integrations", owner)
-  ).filter(
-    (c) => c.payload.enabled && (!formId || c.payload.formId === formId),
-  );
-  // Recover a submission saved just before its post-response callback was interrupted.
-  for (const ownerId of new Set(configs.map((c) => c.owner_id))) {
-    const submissions = await listRecords<QuizSubmissionResult>(
-      "submissions",
-      ownerId,
-    );
-    for (const c of configs.filter((c) => c.owner_id === ownerId))
-      for (const s of submissions) await enqueue(c, s.payload);
-  }
+  await reconcile(owner, formId);
   const now = Date.now();
-  const due = (await listRecords<DeliveryJob>("deliveries", owner))
-    .filter(
-      (r) =>
-        (!formId || r.payload.formId === formId) &&
-        r.payload.nextAttemptAt <= now &&
-        (r.payload.state === "pending" ||
-          (r.payload.state === "sending" && (r.payload.leaseUntil || 0) < now)),
-    )
-    .sort((a, b) => a.payload.nextAttemptAt - b.payload.nextAttemptAt)
-    .slice(0, 10);
-  // Two bounded batches; each network operation has a ten-second deadline.
-  for (let i = 0; i < due.length; i += 5)
-    await Promise.allSettled(
-      due.slice(i, i + 5).map((r) => deliver(r.id, r.owner_id, sender)),
-    );
-  return { processed: due.length, disabled: false };
+  let processed = 0;
+  await scan<DeliveryJob>(
+    JSON.stringify(["due", owner, formId]),
+    after => recordPage("deliveries", owner, {
+      formId, after, limit: 30, states: ["pending", "sending"], dueAt: now,
+    }),
+    async rows => {
+      const due = rows.filter(r => r.payload.state === "pending" || (r.payload.leaseUntil || 0) < now).slice(0, 10);
+      await inBatches(due, r => deliver(r.id, r.owner_id, sender));
+      processed = due.length;
+      // Do not skip unprocessed due jobs. Advance past live leases as well.
+      return due.length === 10 ? due.at(-1)?.id : rows.at(-1)?.id;
+    },
+  );
+  return { processed, disabled: false };
 }

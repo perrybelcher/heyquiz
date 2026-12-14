@@ -1,3 +1,4 @@
+import { version } from "../package.json";
 import Image from "next/image";
 import {
   ArrowDown,
@@ -513,7 +514,7 @@ export default function SalesPage() {
           <a href="#questions">Questions & access</a>
           <a href="/login">Sign in</a>
         </nav>
-        <small>© {new Date().getFullYear()} pippi</small>
+        <small>© {new Date().getFullYear()} pippi · v{version}</small>
       </footer>
     </div>
   );

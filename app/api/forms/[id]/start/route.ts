@@ -30,7 +30,7 @@ export async function POST(
         : !preview
           ? published?.payload
           : null);
-    if (!form) throw new HttpError(404, "This quiz is not published.");
+    if (!form || form.archivedAt) throw new HttpError(404, "This quiz is not published.");
     const owner = experiment ? experiment.row.owner_id : preview && user ? user.id : published!.owner_id;
     const shuffled = {
       ...form,

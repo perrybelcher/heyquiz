@@ -24,3 +24,16 @@ where kind in ('meta_jobs', 'meta_sources', 'meta_contexts');
 create index if not exists hq_records_meta_history
 on public.hq_records (owner_id, (payload->>'formId'), (payload->>'eventTime') desc, id desc)
 where kind = 'meta_jobs';
+
+-- Cursor-based response, contact and worker queries. No data migration required.
+create index if not exists hq_records_workspace_pages
+on public.hq_records (owner_id, kind, id);
+create index if not exists hq_records_form_pages
+on public.hq_records (owner_id, kind, (payload->>'formId'), id)
+where kind in ('submissions','deliveries','integrations','result_reports');
+create index if not exists hq_records_attempt_pages
+on public.hq_records (owner_id, (payload->'form'->>'id'), id)
+where kind = 'attempts';
+create index if not exists hq_records_delivery_due
+on public.hq_records ((payload->>'state'), (payload->'nextAttemptAt'), id)
+where kind = 'deliveries';

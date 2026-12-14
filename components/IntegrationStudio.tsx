@@ -27,10 +27,41 @@ type Data = {
   deliveries: History[];
   schedulerConfigured: boolean;
   schedulerCadence: string;
+  schedulerHealth?: "unconfigured" | "unverified" | "failed" | "interrupted" | "overdue" | "recent" | "unknown";
+  schedulerLastSuccessAt?: number | null;
   deliveryAllowed: boolean;
   nangoConfigured: boolean;
   configuredProviders?: NangoProvider[];
 };
+function RetryWorkerStatus({ data, stale }: { data: Data; stale: boolean }) {
+  if (!data.deliveryAllowed) return null;
+  const health = data.schedulerHealth ?? (data.schedulerConfigured ? "unverified" : "unconfigured");
+  const messages = {
+    unconfigured: "Scheduled retries need server setup.",
+    unverified: "Worker credentials are configured. No successful retry run has been recorded.",
+    interrupted: "The retry worker started but did not report completion.",
+    failed: "The last retry worker run failed.",
+    overdue: "The retry worker is overdue. Check the scheduler.",
+    recent: "The retry worker completed a recent run.",
+    unknown: "The retry worker has run. Its schedule is unknown.",
+  };
+  return (
+    <div role="status" className={health === "recent" && !stale
+      ? "rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900"
+      : "rounded-xl bg-amber-50 p-3 text-sm text-amber-900"}>
+      <p>{stale ? "Could not refresh retry status. Delivery history may be out of date." : messages[health]}</p>
+      {data.schedulerLastSuccessAt && (
+        <p>Last successful worker run <time dateTime={new Date(data.schedulerLastSuccessAt).toISOString()}>
+          {new Date(data.schedulerLastSuccessAt).toLocaleString()}
+        </time>.</p>
+      )}
+      {!stale && data.schedulerCadence === "minute" && <p>Expected every minute.</p>}
+      {!stale && data.schedulerCadence === "daily" && <p>Expected daily.</p>}
+      {(stale || health !== "recent") && <p>Use “Process due deliveries” to run a batch for this quiz now.</p>}
+    </div>
+  );
+}
+
 const empty = (provider: "webhook" | "gohighlevel"): IntegrationDraft => ({
   provider,
   name: provider === "gohighlevel" ? "GoHighLevel" : "Webhook",
@@ -52,6 +83,7 @@ export default function IntegrationStudio({ form, onChange, onOpenCapture }: { f
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
+  const [stale, setStale] = useState(false);
   const [testId, setTestId] = useState<string | null>(null);
   const [hubspotAttempt, setHubspotAttempt] = useState<{
     provider: NangoProvider;
@@ -65,10 +97,11 @@ export default function IntegrationStudio({ form, onChange, onOpenCapture }: { f
       body = await r.json();
     if (!r.ok) throw Error(body.error || "Could not load connections.");
     setData(body);
+    setStale(false);
   }, [endpoint]);
   useEffect(() => {
     refresh().catch((e) => setError(e.message));
-    const timer = setInterval(() => refresh().catch(() => {}), 8000);
+    const timer = setInterval(() => refresh().catch(() => setStale(true)), 8000);
     return () => clearInterval(timer);
   }, [refresh]);
   function patch(change: Partial<IntegrationDraft>) {
@@ -642,23 +675,10 @@ export default function IntegrationStudio({ form, onChange, onOpenCapture }: { f
           </button>
         </div>
         <p className="text-sm text-slate-500">
-          New leads send after submission. Temporary failures retry up to six
-          times when the worker runs. Showing the latest 100 deliveries.
+          New leads send after capture. Temporary failures get up to six attempts
+          in total. Showing the latest 100 deliveries.
         </p>
-        {data && !data.schedulerConfigured && (
-          <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
-            Scheduled retries need server setup. New submissions and “Process
-            due deliveries” run the queue now; unattended retries require the
-            scheduler.
-          </p>
-        )}
-        {data?.schedulerConfigured && (
-          <p className="text-xs text-slate-500">
-            {data.schedulerCadence === "minute"
-              ? "Automatic retry worker runs every minute."
-              : "The bundled schedule runs daily. Configure a minute-level worker for prompt retries during quiet periods."}
-          </p>
-        )}
+        {data && <RetryWorkerStatus data={data} stale={stale} />}
         {!data?.deliveries.length ? (
           <p className="py-5 text-sm text-slate-500">
             Your tests and lead deliveries will appear here.

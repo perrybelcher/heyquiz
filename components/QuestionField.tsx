@@ -22,12 +22,14 @@ import Challenge from "./Challenge";
 import { RichText } from "./RichText";
 export default function QuestionField({
   q,
+  onUploadChange,
   value,
   onChange,
   answers,
   token,
 }: {
   q: Question;
+  onUploadChange?: (id: symbol, pending: boolean) => void;
   value: unknown;
   onChange: (v: unknown) => void;
   answers: Answers;
@@ -383,6 +385,7 @@ export default function QuestionField({
     case "audio_recorder":
       return (
         <AttachmentField
+          onUploadChange={onUploadChange}
           value={value}
           onChange={onChange}
           token={token}

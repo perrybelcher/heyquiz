@@ -3,12 +3,15 @@ require.extensions['.ts'] = (m, f) => m._compile(ts.transpileModule(fs.readFileS
 const originalLoad=Module._load, root=path.resolve(__dirname,'..'), memory=new Map(); let owner='local', fail=false, reads=0, active=0, maximum=0;
 class HttpError extends Error { constructor(status,message) {super(message);this.status=status;} }
 Module._load=function(request,parent,isMain) {
- if(request==='@/lib/auth') return {HttpError,requireUser:async()=>{if(!owner)throw new HttpError(401,'Sign in');return{id:owner};},apiError:e=>Response.json({error:e.message},{status:e.status||400})};
+  if(request==='@/lib/auth') return {HttpError,requireUser:async()=>{if(!owner)throw new HttpError(401,'Sign in');return{id:owner};},apiError:e=>Response.json({error:e.message},{status:e.status||400})};
  if(request==='@/lib/storage') return {ownedForm:async(id,who)=>memory.get('forms:'+id)?.owner_id===who?memory.get('forms:'+id).payload:null};
  return originalLoad.call(this,request.startsWith('@/')?path.join(root,request.slice(2)):request,parent,isMain);
 };
 const records=require('../lib/records.ts');
 records.listRecords=async(kind,who)=>{reads++;return structuredClone([...memory.values()].filter(row=>row.kind===kind&&row.owner_id===who));};
+records.recordPages = async function* (kind, who, {formId, contactOnly}) {
+  yield (await records.listRecords(kind, who)).filter(r => (kind === 'attempts' ? r.payload.form.id : r.payload.formId) === formId && (!contactOnly || r.payload.contact));
+};
 records.readRecord=async(kind,id)=>{reads++;active++;maximum=Math.max(maximum,active);try{await new Promise(r=>setTimeout(r,1));if(fail)throw Error('PRIVATE ERROR');return structuredClone(memory.get(kind+':'+id)||null);}finally{active--;}};
 const route=require('../app/api/forms/[id]/contacts/route.ts'), {historicalAnswerVersionId}=require('../lib/contact-answer-cohort-server.ts');
 const {parseContactAnswerCohort}=require('../lib/contact-answer-cohort.ts');

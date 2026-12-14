@@ -3,8 +3,8 @@ import {
   getSubmissionsByFormId,
   deleteSubmission,
 } from "@/lib/storage";
-import { apiError, checkOrigin, requireUser, HttpError } from "@/lib/auth";
-import { listRecords } from "@/lib/records";
+import { requireUser, apiError, checkOrigin, HttpError } from "@/lib/auth";
+import { formRecords } from "@/lib/form-records";
 import type { Attempt } from "@/lib/attempts";
 type Context = { params: Promise<{ id: string }> };
 export async function GET(_: Request, { params }: Context) {
@@ -21,7 +21,7 @@ export async function GET(_: Request, { params }: Context) {
       const key = s.marketing?.title || s.matchedTier?.title || "Completed";
       tierDistribution[key] = (tierDistribution[key] || 0) + 1;
     }
-    const attempts = (await listRecords<Attempt>("attempts", u.id))
+    const attempts = (await formRecords<Attempt>("attempts", u.id, id))
       .map((r) => r.payload)
       .filter((a) => a.form.id === id && !a.preview);
     const funnel = f.questions.map((q) => ({

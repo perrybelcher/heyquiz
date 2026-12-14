@@ -433,6 +433,9 @@ export const LogicRuleSchema: z.ZodType<LogicRule> = z.object({
 });
 
 export interface FormSchemaType {
+  // Managed by the archive API only. FormSchema strips client-supplied flags.
+  archivedAt?: string;
+  deletionStartedAt?: string;
   routing?: FlowRouting;
   editorLayout?: FlowEditorLayout;
   quizType?: QuizType;

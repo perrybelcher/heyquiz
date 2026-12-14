@@ -3,7 +3,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { FormSchema, type FormSchemaType } from "@/lib/schema";
 import { clarityEvent } from "@/lib/clarity";
 import { checkEditorSession, registerDraftSave } from "@/lib/session-client";
-import { readDraftForm, clearAppliedPanels, clearAcknowledged, draftFingerprint, listRecovery, recoveryCandidates, writeRecovery, type RecoveryDraft } from "@/lib/draft-recovery";
+import { readDraftForm, clearAppliedPanels, clearAcknowledged, draftFingerprint, listRecovery, recoveryCandidates, recoveryKey, writeRecovery, type RecoveryDraft } from "@/lib/draft-recovery";
 const delays = [2000, 5000, 15000];
 const uncertain = "We could not verify the save confirmation. Your browser draft has been kept. Retry to check the account copy before saving again.";
 type Options = { accountKey?: string; onRestore?: (form: FormSchemaType) => void };
@@ -77,7 +77,19 @@ export function useAutosave(form: FormSchemaType, guest = false, options: Option
   }, [scope, form, key, guest, backupNow]);
   useEffect(() => {
     latest.current = form;
-    if (guest || draftFingerprint(form) !== saved.current) backupNow(form);
+    if (guest || draftFingerprint(form) !== saved.current || uncertainSnapshot.current) {
+      // While a PUT may still commit, the reverted content itself is the
+      // recovery copy. Acknowledging that PUT must not erase the user's undo.
+      backupNow(form);
+    } else if (instance.current && scopeRef.current && backup.current.fingerprint) {
+      // Undo before the debounce expires leaves no write to acknowledge. Retire
+      // only this editor's interim copy, never another tab's pending changes.
+      const currentKey = recoveryKey({ accountKey: scopeRef.current, formId: form.id, instance: instance.current });
+      for (const getStore of [() => sessionStorage, () => localStorage]) {
+        try { getStore().removeItem(currentKey); } catch { /* Storage may be disabled. */ }
+      }
+      backup.current = { persistent: false, tab: false, fingerprint: "" };
+    }
   }, [form, guest, backupNow]);
   const checkSession = useCallback(async () => {
     const session = await checkEditorSession();
@@ -251,6 +263,9 @@ export function useAutosave(form: FormSchemaType, guest = false, options: Option
     return () => { window.removeEventListener("pagehide", checkpoint); window.removeEventListener("beforeunload", warn); };
   }, [backupNow]);
   return {
+    // The form in React retains its initial revision. Only a verified save
+    // advances this ref, and a save may have drained edits made during review.
+    savedRevisionFor: (snapshot: FormSchemaType) => saved.current === draftFingerprint(snapshot) ? revision.current : null,
     status: status === "saved" && draftFingerprint(form) !== savedFingerprint ? "unsaved" as const : status,
     error, authRequired, accountMismatch, claimed, storageWarning,
     hasPendingChanges: draftFingerprint(form) !== savedFingerprint,

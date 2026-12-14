@@ -177,6 +177,23 @@ export function resolveFlowPath(form: FormSchemaType, answers: Answers): {
     }
     throw new ValidationError('The flow exceeds its navigation limit.');
 }
+// A required choice may omit its default when every option has a destination.
+// Only this kind of unanswered branch can legitimately end a timed attempt.
+function hasCompleteChoiceCoverage(form: FormSchemaType, key: string): boolean {
+    const questions = form.questions.filter(q => screenKey(form, q) === key);
+    const q = questions[0], routing = form.routing;
+    if (!routing || questions.length !== 1 || !q.required || routing.visibility?.[q.id]?.length ||
+        !singleTypes.has(q.type) || !q.options?.length) return false;
+    const route = routing.routes[key];
+    return q.options.every(option => route?.rules.some(rule =>
+        rule.conditions.length === 1 && rule.conditions[0].questionId === q.id &&
+        rule.conditions[0].operator === 'equals' && rule.conditions[0].value === option.id));
+}
+export function isUnansweredChoiceBranch(form: FormSchemaType, answers: Answers, last?: Question): boolean {
+    if (!last || isAnswered(answers[last.id])) return false;
+    const key = screenKey(form, last);
+    return !form.routing?.routes[key]?.default && hasCompleteChoiceCoverage(form, key);
+}
 export function validateFlowRouting(form: FormSchemaType, publishing = false): void {
     const r = form.routing;
     if (!r)
@@ -235,12 +252,8 @@ export function validateFlowRouting(form: FormSchemaType, publishing = false): v
             return;
         visiting.add(key);
         const route = r.routes[key];
-        if (complete && !route?.default) {
-            const qs = form.questions.filter(q => screenKey(form, q) === key), q = qs.length === 1 ? qs[0] : undefined;
-            const covered = q?.required && !r.visibility?.[q.id]?.length && singleTypes.has(q.type) && q.options?.length && q.options.every(o => route?.rules.some(rule => rule.conditions.length === 1 && rule.conditions[0].questionId === q.id && rule.conditions[0].operator === 'equals' && rule.conditions[0].value === o.id));
-            if (!covered)
-                throw new ValidationError('Every reachable question or page needs a default destination or complete required-answer coverage.');
-        }
+        if (complete && !route?.default && !hasCompleteChoiceCoverage(form, key))
+            throw new ValidationError('Every reachable question or page needs a default destination or complete required-answer coverage.');
         for (const d of [...(route?.rules.map(x => x.destination) || []), ...(route?.default ? [route.default] : [])]) {
             const next = targetKey(form, d);
             if (next)

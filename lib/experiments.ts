@@ -3,7 +3,7 @@ import type { Attempt } from "./attempts";
 import type { ExperimentPlan } from "./experiment-plan";
 import type { ExperimentEvidence } from "./experiment-evidence";
 import { HttpError, verifyToken } from "./auth";
-import { readRecord } from "./records";
+import { readRecord, type StoredRecord } from "./records";
 import { reportRevokedBefore } from "./result-reports";
 export interface Experiment {
   name: string;
@@ -16,20 +16,41 @@ export interface Experiment {
   evidence?: ExperimentEvidence;
 }
 export interface ExperimentAssignment { id: string; visitor: string; variant: 0 | 1 }
+type VariantState = { owned: boolean; published: boolean; retiredAt: number };
+async function readVariantState(id: string, owner: string, publishedIds?: Set<string>): Promise<VariantState> {
+  const [form, published, retiredAt] = await Promise.all([
+    readRecord<FormSchemaType>("forms", id),
+    publishedIds ? publishedIds.has(id) : readRecord<FormSchemaType>("published", id).then(row => row?.owner_id === owner),
+    reportRevokedBefore(id, owner),
+  ]);
+  return { owned: form?.owner_id === owner, published, retiredAt };
+}
+
+/** Read each distinct variant once per listing, with bounded parallel storage reads. */
+export async function listVariantStates(experiments: StoredRecord<Experiment>[], owner: string, publishedIds: Set<string>) {
+  const ids = [...new Set(experiments.flatMap(row => row.payload.variants.map(variant => variant.id)))];
+  const states = new Map<string, VariantState>();
+  for (let i = 0; i < ids.length; i += 8) {
+    await Promise.all(ids.slice(i, i + 8).map(async id => states.set(id, await readVariantState(id, owner, publishedIds))));
+  }
+  return states;
+}
+
 /** Frozen variants survive republishing, but never a quiz deletion or ownership change. */
+export async function experimentBlockers(row: StoredRecord<Experiment>, states?: Map<string, VariantState>) {
+  const issues = await Promise.all(row.payload.variants.map(async (variant, index) => {
+    const state = states?.get(variant.id) ?? await readVariantState(variant.id, row.owner_id);
+    if (!state.owned || !Number.isFinite(row.payload.createdAt) || row.payload.createdAt <= state.retiredAt)
+      return { index, reason: "retired" as const };
+    return state.published ? null : { index, reason: "unpublished" as const };
+  }));
+  return issues.filter(issue => issue !== null);
+}
+
 export async function availableExperiment(id: string) {
   const row = await readRecord<Experiment>("experiments", id);
   if (!row?.payload.active) throw new HttpError(410, "This experiment is paused or unavailable.");
-  const available = await Promise.all(row.payload.variants.map(async variant => {
-    const [form, published, retiredAt] = await Promise.all([
-      readRecord<FormSchemaType>("forms", variant.id),
-      readRecord<FormSchemaType>("published", variant.id),
-      reportRevokedBefore(variant.id, row.owner_id),
-    ]);
-    return form?.owner_id === row.owner_id && published?.owner_id === row.owner_id &&
-      Number.isFinite(row.payload.createdAt) && row.payload.createdAt > retiredAt;
-  }));
-  if (!available.every(Boolean)) throw new HttpError(410, "A quiz in this experiment is no longer available. Create a new experiment with your published quizzes.");
+  if ((await experimentBlockers(row)).length) throw new HttpError(410, "This experiment is currently unavailable.");
   return row;
 }
 // Assignment is signed by the server; clients cannot select an arm or substitute a quiz.

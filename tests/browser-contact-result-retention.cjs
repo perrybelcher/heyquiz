@@ -30,7 +30,7 @@ function csvRows(csv) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
   const page = await context.newPage(), formId = 'qa-result-retention-' + randomUUID(), headers = { Origin: base };
-  const endpoint = base + '/api/forms/' + formId + '/contacts', errors = [], downloads = [];
+  const endpoint = base + '/api/report-pages', errors = [], downloads = [];
   page.setDefaultTimeout(12000);
   page.on('pageerror', error => errors.push(error.message));
   page.on('download', download => downloads.push(download));
@@ -47,9 +47,11 @@ function csvRows(csv) {
     answerCohort: { versions: [], omittedVersions: 0, unavailableSnapshots: contacts.length, selection: null, counts: null, matchingIds: [] },
   });
   let responseBody = payload(rows), responseStatus = 200, heldRoute, releaseSeen;
+  const directoryFixture = require('./report-page-fixtures.cjs');
   await page.route(endpoint, route => {
+    if (route.request().postDataJSON().view !== 'directory') return route.continue();
     if (releaseSeen) { heldRoute = route; const seen = releaseSeen; releaseSeen = null; seen(); return; }
-    return route.fulfill({ status: responseStatus, json: responseBody });
+    return directoryFixture(route, responseBody, responseStatus);
   });
   const directory = page.getByRole('region', { name: 'Contact directory', exact: true });
   const resultSelect = directory.getByLabel('Filter saved result', { exact: true });
@@ -77,13 +79,13 @@ function csvRows(csv) {
   try {
     assert.equal((await context.request.post(base + '/api/auth', { headers, data: { local: true } })).status(), 200);
     assert.equal((await context.request.post(base + '/api/forms', { headers, data: { id: formId, title: 'Historical result retention QA', mode: 'survey', questions: [{ id: 'q', type: 'short_answer', title: 'Synthetic question' }] } })).status(), 201);
-    await page.goto(base + '/editor/' + formId); await page.getByRole('button', { name: 'Contacts', exact: true }).click(); await waitLoaded(3);
+    await page.goto(base + '/editor/' + formId + '?section=contacts'); await waitLoaded(3);
     await resultSelect.selectOption(selectedKey); await waitLoaded(2); await assertExactCsv('before-refresh.csv');
     // Hold a refresh to prove no stale CSV can be downloaded during replacement.
     const intercepted = new Promise(resolve => releaseSeen = resolve);
     await directory.getByRole('button', { name: 'Refresh', exact: true }).click(); await intercepted;
     assert.ok(await exportButton.isDisabled()); assert.equal(await resultSelect.inputValue(), selectedKey);
-    await heldRoute.fulfill({ status: 200, json: payload([rows[2]]) }); heldRoute = null; await waitLoaded(0);
+    await directoryFixture(heldRoute, payload([rows[2]])); heldRoute = null; await waitLoaded(0);
     assert.equal(await resultSelect.inputValue(), selectedKey, 'missing historical result must remain the visibly selected value');
     assert.equal(await resultSelect.locator('option:checked').textContent(), 'Previously selected result (0)');
     await warning.waitFor(); assert.equal(await directory.locator('[data-contact-row]').count(), 0); assert.ok(await exportButton.isDisabled());
@@ -96,7 +98,7 @@ function csvRows(csv) {
     responseStatus = 503; responseBody = { error: 'Synthetic contact refresh failure' };
     await directory.getByRole('button', { name: 'Refresh', exact: true }).click(); await directory.getByText('Synthetic contact refresh failure', { exact: true }).waitFor();
     assert.equal(await resultSelect.inputValue(), selectedKey); assert.equal(await directory.locator('[data-contact-row]').count(), 2); assert.ok(await exportButton.isDisabled());
-    responseStatus = 200; responseBody = { contacts: [rows[2]] };
+    responseStatus = 200; responseBody = { rows: [rows[2]], matching: 1, total: 1 };
     await directory.getByRole('button', { name: 'Try loading again', exact: true }).click(); await directory.getByText('The contact history could not be read. Please refresh.', { exact: true }).waitFor();
     assert.equal(await resultSelect.inputValue(), selectedKey); assert.ok(await exportButton.isDisabled());
     responseBody = payload(rows); await directory.getByRole('button', { name: 'Try loading again', exact: true }).click(); await waitLoaded(2);
@@ -106,7 +108,7 @@ function csvRows(csv) {
     await directory.getByRole('button', { name: 'Refresh', exact: true }).click(); await staleIntercepted; assert.ok(await exportButton.isDisabled());
     await page.getByRole('button', { name: 'Results', exact: true }).click(); await page.getByRole('button', { name: 'Contacts', exact: true }).click(); await waitLoaded(3);
     await resultSelect.selectOption(selectedKey); await waitLoaded(2);
-    await heldRoute.fulfill({ status: 200, json: payload([rows[2]]) }).catch(() => {}); heldRoute = null;
+    await directoryFixture(heldRoute, payload([rows[2]])).catch(() => {}); heldRoute = null;
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await waitLoaded(2); assert.equal(await resultSelect.inputValue(), selectedKey); assert.equal(await warning.count(), 0); await assertExactCsv('after-stale-response.csv');
     await page.setViewportSize({ width: 390, height: 844 }); await refreshMissing();

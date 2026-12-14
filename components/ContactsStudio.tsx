@@ -5,11 +5,12 @@ import type { FormSchemaType, QuizSubmissionResult } from "@/lib/schema";
 import MarketingResultCard from "./MarketingResultCard";
 import ResultLinkManager, { type ResultLinkSelection } from "./ResultLinkManager";
 import ContactSavedFilters from "./ContactSavedFilters";
-import { contactsCsv, contactExportRows } from "@/lib/contacts";
-import { contactAnswerQuery, parseContactAnswerCohort, contactAnswerVersionLabel, contactAnswerOptionLabel, sameAnswerPair, type ContactAnswerCohort } from "@/lib/contact-answer-cohort";
-import { emptyContactFilters, contactFilterError, filterContacts, contactPage, contactResultOptions, contactResultTitle, contactScore, contactCategoryOptions, type ContactFilters } from "@/lib/contact-filters";
+import { downloadReport } from "@/hooks/useReportPage";
+import type { directoryPage } from "@/lib/report-pages";
+import { parseContactAnswerCohort, contactAnswerVersionLabel, contactAnswerOptionLabel, sameAnswerPair } from "@/lib/contact-answer-cohort";
+import { emptyContactFilters, contactFilterError, dayBoundary, contactResultTitle, contactScore, type ContactFilters } from "@/lib/contact-filters";
 
-import { parseContactContexts, contactContextFor, contactContextExport, contactContextOptions, contactSourceLabel, contactCampaignLabel, contactActivityLabel, type ContactContexts } from "@/lib/contact-context";
+import { parseContactContexts, contactContextFor, contactSourceLabel, contactCampaignLabel, contactActivityLabel } from "@/lib/contact-context";
 
 function displayDate(value: string) {
   const date = new Date(value);
@@ -35,7 +36,7 @@ export default function ContactsStudio({ form, onOpenCapture }: { form: FormSche
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "center", behavior: "instant" });
   }
-  const [loaded, setLoaded] = useState<{ formId: string; rows: QuizSubmissionResult[]; contexts: ContactContexts; answerCohort: ContactAnswerCohort } | null>(null);
+  const [loaded, setLoaded] = useState<Awaited<ReturnType<typeof directoryPage>> & { formId: string } | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [requestState, setRequestState] = useState<{ formId: string; refresh: number; answerQuery: string; error: string } | null>(null);
   const [filterState, setFilterState] = useState({ formId: form.id, values: emptyContactFilters });
@@ -44,15 +45,21 @@ export default function ContactsStudio({ form, onOpenCapture }: { form: FormSche
   const moreFiltersTrigger = useRef<HTMLButtonElement>(null);
   const filters = filterState.formId === form.id ? filterState.values : emptyContactFilters;
   const answerPair = useMemo(() => filters.answerVersion && filters.answerOption ? { version: filters.answerVersion, option: filters.answerOption } : null, [filters.answerVersion, filters.answerOption]);
-  const answerQuery = contactAnswerQuery(answerPair);
-  const loading = requestState?.formId !== form.id || requestState?.refresh !== refresh || requestState?.answerQuery !== answerQuery;
-  const error = loading ? "" : requestState?.error || "";
-  const rows = useMemo(() => loaded?.formId === form.id ? loaded.rows : [], [loaded, form.id]);
-  const contexts = useMemo(() => loaded?.formId === form.id ? loaded.contexts : {}, [loaded, form.id]);
-  const answerCohort = loaded?.formId === form.id ? loaded.answerCohort : null;
+  const filterError = contactFilterError(filters);
+  const { query, ...conditions } = filters;
+  // A question without an option is only an open picker, not an active filter.
+  const body = { view: "directory", formId: form.id, query, page: requestedPage,
+    filters: { ...conditions, answerVersion: answerPair?.version || "", answerOption: answerPair?.option || "" },
+    fromMs: filters.from ? dayBoundary(filters.from) : undefined, untilMs: filters.to ? dayBoundary(filters.to, true) : undefined };
+  const answerQuery = JSON.stringify(body);
+  const loading = !filterError && (requestState?.formId !== form.id || requestState?.refresh !== refresh || requestState?.answerQuery !== answerQuery);
+  const error = loading || filterError ? "" : requestState?.error || "";
+  const page = loaded?.formId === form.id ? loaded : null;
+  const contexts = page?.contexts || {};
+  const answerCohort = page?.answerCohort;
   const answerVersion = answerCohort?.versions.find(version => version.id === filters.answerVersion);
   const answerCounts = answerPair && !loading && !error && sameAnswerPair(answerPair, answerCohort?.selection) ? answerCohort?.counts : null;
-  const hasLoaded = loaded?.formId === form.id;
+  const hasLoaded = page !== null;
   function changeFilters(patch: Partial<ContactFilters>) {
     setFilterState({ formId: form.id, values: { ...filters, ...patch } });
     setRequestedPage(1);
@@ -64,39 +71,43 @@ export default function ContactsStudio({ form, onOpenCapture }: { form: FormSche
     if (values.source || values.campaign || values.category || values.answerVersion) setMoreFilters(true);
   }
   useEffect(() => {
+    if (filterError) return;
     const controller = new AbortController();
-    fetch(`/api/forms/${form.id}/contacts${answerQuery}`, { cache: "no-store", signal: controller.signal }).then(async response => {
-      const data = await response.json();
-      if (!response.ok) throw Error(data.error || "Could not load contacts.");
-      if (!Array.isArray(data.contacts)) throw Error("The contact list could not be read. Please refresh.");
-      if (!controller.signal.aborted) {
-        setLoaded({ formId: form.id, rows: data.contacts, contexts: parseContactContexts(data.contacts, data.contextByResponse), answerCohort: parseContactAnswerCohort(data.answerCohort, data.contacts.map((row: QuizSubmissionResult) => row.id), answerPair) });
-        setRequestState({ formId: form.id, refresh, answerQuery, error: "" });
+    const timer = setTimeout(async () => {
+      try {
+        const response = await fetch("/api/report-pages", { method: "POST", body: answerQuery, headers: { "Content-Type": "application/json" }, cache: "no-store", signal: controller.signal });
+        const data = await response.json();
+        if (!response.ok) throw Error(data.error || "Could not load contacts.");
+        if (!Array.isArray(data.rows) || !Number.isSafeInteger(data.total) || !Number.isSafeInteger(data.matching))
+          throw Error("The contact list could not be read. Please refresh.");
+        if (!controller.signal.aborted) {
+          const contexts = parseContactContexts(data.rows, data.contexts);
+          const answerCohort = parseContactAnswerCohort(data.answerCohort, data.rows.map((row: QuizSubmissionResult) => row.id), answerPair, data.total);
+          setLoaded({ ...data, formId: form.id, contexts, answerCohort });
+          setRequestState({ formId: form.id, refresh, answerQuery, error: "" });
+        }
+      } catch (cause) {
+        if (!controller.signal.aborted) setRequestState({ formId: form.id, refresh, answerQuery, error: cause instanceof Error ? cause.message : "Could not load contacts." });
       }
-    }).catch(cause => {
-      if (!controller.signal.aborted) setRequestState({ formId: form.id, refresh, answerQuery, error: cause instanceof Error ? cause.message : "Could not load contacts." });
-    });
-    return () => controller.abort();
-  }, [form.id, refresh, answerQuery, answerPair]);
-  const filterError = contactFilterError(filters);
-  const matching = useMemo(() => filterContacts(rows, filters, contexts, answerCohort), [rows, filters, contexts, answerCohort]);
-  const resultOptions = useMemo(() => contactResultOptions(rows), [rows]);
+    }, 140);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [form.id, refresh, answerQuery, answerPair, filterError]);
+  const resultOptions = page?.resultOptions ?? [], categoryOptions = page?.categoryOptions ?? [];
+  const sourceOptions = page?.sourceOptions ?? [], campaignOptions = page?.campaignOptions ?? [];
   const selectedResultMissing = Boolean(filters.result && !resultOptions.some(option => option.value === filters.result));
-  const categoryOptions = useMemo(() => contactCategoryOptions(rows), [rows]);
-  const sourceOptions = useMemo(() => contactContextOptions(rows, contexts, "source"), [rows, contexts]);
-  const campaignOptions = useMemo(() => contactContextOptions(rows, contexts, "campaign"), [rows, contexts]);
   const extraFilterCount = Number(Boolean(filters.source)) + Number(Boolean(filters.campaign)) + Number(Boolean(filters.category)) + Number(Boolean(answerPair));
-  const page = contactPage(matching, requestedPage);
   const activeFilters = Object.keys(emptyContactFilters).some(key => filters[key as keyof ContactFilters] !== emptyContactFilters[key as keyof ContactFilters]);
-  const optedIn = rows.filter(row => row.contact?.marketingConsent === true).length;
-  const exportReady = Boolean(matching.length) && !loading && !error && !filterError && (!answerPair || sameAnswerPair(answerPair, answerCohort?.selection));
-  function exportCsv() {
+  const optedIn = page?.optedIn || 0;
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const exportReady = !exporting && Boolean(page?.matching) && !loading && !error && !filterError && (!answerPair || sameAnswerPair(answerPair, answerCohort?.selection));
+  async function exportCsv() {
     if (!exportReady) return;
-    // Export the full filtered set, not the currently displayed page of 25.
-    const csv = contactsCsv(contactExportRows(matching).map((row, index) => ({ ...row, ...contactContextExport(matching[index], contexts) })));
-    const url = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
-    const link = document.createElement("a"); link.href = url; link.download = `${form.id}-contacts.csv`; link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    try {
+      setExportError(""); setExporting(true);
+      await downloadReport(body, `${form.id}-contacts.csv`);
+    } catch { setExportError("The contact export could not be prepared. Please refresh and try again."); }
+    finally { setExporting(false); }
   }
   return <main className="mx-auto w-full max-w-6xl min-w-0 space-y-6 overflow-auto p-4 sm:p-8">
     <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-stone-200 bg-white p-5" aria-label="Lead capture settings">
@@ -107,10 +118,10 @@ export default function ContactsStudio({ form, onOpenCapture }: { form: FormSche
     <section className="min-w-0 overflow-hidden rounded-2xl border border-stone-200 bg-white" aria-label="Contact directory" aria-busy={loading}>
       <div className="space-y-5 p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div><p className="mb-2 text-xs font-semibold uppercase tracking-widest text-red-800">Your audience</p><h2 ref={directoryHeading} tabIndex={-1} className="flex items-center gap-2 text-2xl font-semibold focus:outline-none"><Users size={23} aria-hidden="true"/>Contacts{hasLoaded ? ` (${matching.length})` : ""}</h2><p className="mt-2 text-sm text-slate-500">One contact per response. Separate quiz attempts stay separate.</p></div>
-          <div className="flex flex-wrap gap-2"><button type="button" disabled={loading} onClick={() => setRefresh(value => value + 1)} className="hq-secondary !px-3 !py-2 disabled:opacity-50"><RefreshCw size={15} aria-hidden="true"/>Refresh</button><button type="button" disabled={!exportReady} onClick={exportCsv} className="hq-primary !px-3 !py-2" title={`Export all ${matching.length} matching contacts`}><Download size={15} aria-hidden="true"/>Export CSV</button></div>
+          <div><p className="mb-2 text-xs font-semibold uppercase tracking-widest text-red-800">Your audience</p><h2 ref={directoryHeading} tabIndex={-1} className="flex items-center gap-2 text-2xl font-semibold focus:outline-none"><Users size={23} aria-hidden="true"/>Contacts{hasLoaded ? ` (${page.matching})` : ""}</h2><p className="mt-2 text-sm text-slate-500">One contact per response. Separate quiz attempts stay separate.</p></div>
+          <div className="flex flex-wrap gap-2"><button type="button" disabled={loading} onClick={() => setRefresh(value => value + 1)} className="hq-secondary !px-3 !py-2 disabled:opacity-50"><RefreshCw size={15} aria-hidden="true"/>Refresh</button><button type="button" disabled={!exportReady} onClick={exportCsv} className="hq-primary !px-3 !py-2" title={`Export all ${page?.matching ?? 0} matching contacts`}><Download size={15} aria-hidden="true"/>Export CSV</button></div>
         </div>
-        {hasLoaded && <div className="grid grid-cols-2 gap-3" role="group" aria-label="Contact totals"><div className="rounded-xl bg-stone-50 px-4 py-3"><p className="flex items-center gap-2 text-xs text-slate-500"><Mail size={14} aria-hidden="true"/>All responses with contact details</p><p className="mt-1 text-xl font-semibold">{rows.length.toLocaleString()}</p></div><div className="rounded-xl bg-emerald-50/60 px-4 py-3"><p className="flex items-center gap-2 text-xs text-slate-500"><ShieldCheck size={14} aria-hidden="true"/>Marketing opted in</p><p className="mt-1 text-xl font-semibold text-emerald-900">{optedIn.toLocaleString()}</p></div></div>}
+        {hasLoaded && <div className="grid grid-cols-2 gap-3" role="group" aria-label="Contact totals"><div className="rounded-xl bg-stone-50 px-4 py-3"><p className="flex items-center gap-2 text-xs text-slate-500"><Mail size={14} aria-hidden="true"/>All responses with contact details</p><p className="mt-1 text-xl font-semibold">{page.total.toLocaleString()}</p></div><div className="rounded-xl bg-emerald-50/60 px-4 py-3"><p className="flex items-center gap-2 text-xs text-slate-500"><ShieldCheck size={14} aria-hidden="true"/>Marketing opted in</p><p className="mt-1 text-xl font-semibold text-emerald-900">{optedIn.toLocaleString()}</p></div></div>}
         <ContactSavedFilters key={form.id} formId={form.id} filters={filters} onApply={applySavedFilters}/>
         <div className="space-y-4 rounded-xl border border-stone-200 bg-stone-50/50 p-4" role="group" aria-label="Contact filters">
           <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="flex items-center gap-2 text-sm font-semibold"><SlidersHorizontal size={16} aria-hidden="true"/>Find the right contacts</h3><button type="button" onClick={clearFilters} disabled={!activeFilters} className="flex items-center gap-1 text-xs font-semibold text-red-800 disabled:text-slate-400"><X size={14} aria-hidden="true"/>Clear filters</button></div>
@@ -149,32 +160,33 @@ export default function ContactsStudio({ form, onOpenCapture }: { form: FormSche
                 {Boolean(answerCohort?.omittedVersions) && <p className="mt-2 text-xs text-slate-600">Showing up to 60 saved question versions; {answerCohort?.omittedVersions} additional versions are omitted. A valid active selection stays available.</p>}
                 {Boolean(answerVersion?.omittedOptions) && <p className="mt-2 text-xs text-slate-600">Showing up to 100 answers; {answerVersion?.omittedOptions} additional answers are omitted. A valid active selection stays available.</p>}
                 {Boolean(answerCohort?.unavailableSnapshots) && <p className="mt-2 text-xs text-slate-600">Saved question history is unavailable for {answerCohort?.unavailableSnapshots} contacts. Their choices cannot be inferred.</p>}
-                {answerCounts && <div className="mt-3 rounded-lg bg-white p-3 text-xs leading-relaxed text-slate-600" role="status"><p className="font-semibold text-slate-700">Answer coverage across all {rows.length} retained contacts</p><p className="mt-1">{answerCounts.answered} valid answers · {answerCounts.unanswered} unanswered · {answerCounts.skipped} skipped by quiz logic · {answerCounts.otherVersion} other version or question absent · {answerCounts.unavailable} history unavailable · {answerCounts.invalid} invalid answers</p><p className="mt-1">Only valid answers selecting this option match. Unavailable information is never treated as an answer.</p></div>}
+                {answerCounts && <div className="mt-3 rounded-lg bg-white p-3 text-xs leading-relaxed text-slate-600" role="status"><p className="font-semibold text-slate-700">Answer coverage across all {page?.total} retained contacts</p><p className="mt-1">{answerCounts.answered} valid answers · {answerCounts.unanswered} unanswered · {answerCounts.skipped} skipped by quiz logic · {answerCounts.otherVersion} other version or question absent · {answerCounts.unavailable} history unavailable · {answerCounts.invalid} invalid answers</p><p className="mt-1">Only valid answers selecting this option match. Unavailable information is never treated as an answer.</p></div>}
               </div>
             </div>
           </div>
+          {exportError && <p role="alert" className="text-sm text-red-800">{exportError}</p>}
           {filterError && <p role="alert" className="text-sm text-red-800">{filterError}</p>}
         </div>
         {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900"><p className="font-semibold">Could not load contacts</p><p className="mt-1">{error}</p>{hasLoaded && <p className="mt-1">Showing the last loaded contacts. Export is unavailable until refresh succeeds.</p>}<button type="button" className="mt-3 font-semibold underline" onClick={() => setRefresh(value => value + 1)}>Try loading again</button></div>}
         {loading && <p role="status" className="text-sm text-slate-500">{hasLoaded ? "Refreshing contacts…" : "Loading contacts…"}</p>}
-        {hasLoaded && !filterError && <p role="status" className="text-sm text-slate-600">Showing {page.start}–{page.end} of {matching.length.toLocaleString()} matching contacts · {rows.length.toLocaleString()} total. CSV includes all {matching.length.toLocaleString()} matches.</p>}
+        {hasLoaded && !loading && !filterError && <p role="status" className="text-sm text-slate-600">Showing {page.start}–{page.end} of {page.matching.toLocaleString()} matching contacts · {page.total.toLocaleString()} total. CSV includes all {page.matching.toLocaleString()} matches.</p>}
       </div>
-      {hasLoaded && !filterError && <div className="border-t border-stone-100">
-        {!matching.length ? <div className="px-6 py-12 text-center"><Users className="mx-auto mb-4 text-stone-400" aria-hidden="true"/><h3 className="font-semibold">{rows.length ? "No contacts match these filters" : "Your first contact will appear here"}</h3><p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-slate-500">{rows.length ? "Try a wider date or score range, or clear the filters to see everyone." : "Contacts appear when someone completes your published quiz and shares their details. Private preview responses do not create contacts."}</p>{activeFilters && <button type="button" onClick={clearFilters} className="hq-secondary mt-5">Show all contacts</button>}</div> : <div className="divide-y divide-stone-100">{page.rows.map((row, index) => {
+      {hasLoaded && !loading && !filterError && <div className="border-t border-stone-100">
+        {!page.matching ? <div className="px-6 py-12 text-center"><Users className="mx-auto mb-4 text-stone-400" aria-hidden="true"/><h3 className="font-semibold">{page.total ? "No contacts match these filters" : "Your first contact will appear here"}</h3><p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-slate-500">{page.total ? "Try a wider date or score range, or clear the filters to see everyone." : "Contacts appear when someone completes your published quiz and shares their details. Private preview responses do not create contacts."}</p>{activeFilters && <button type="button" onClick={clearFilters} className="hq-secondary mt-5">Show all contacts</button>}</div> : <div className="divide-y divide-stone-100">{page.rows.map((row, index) => {
           const score = contactScore(row), context = contactContextFor(row, contexts);
           return <details key={row.id || `${row.submittedAt}-${index}`} className="group min-w-0 px-5 py-4 sm:px-6" data-contact-row>
             <summary className="break-words text-sm marker:text-stone-400"><span className="font-medium">{row.contact?.name || row.contact?.email} · {contactResultTitle(row)} · {row.contact?.marketingConsent === true ? "Marketing opted in" : "No marketing consent"}</span><span className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 pl-4 text-xs text-slate-500"><span className="flex items-center gap-1.5"><CalendarDays size={13} aria-hidden="true"/>{displayDate(row.submittedAt)}</span><span className="rounded-md bg-stone-100 px-2 py-1 text-slate-700">{score.value === null ? score.label : `${score.value}% · ${score.label}`}</span></span></summary>
-            <div className="mt-5 space-y-5 rounded-xl bg-stone-50/70 p-4 sm:p-5">{row.id && <button type="button" disabled={loading || Boolean(error)} onClick={event => selectContactLink(row, event.currentTarget)} className="hq-secondary !px-3 !py-2"><Link2 size={15} aria-hidden="true"/>Manage saved result link</button>}<dl className="grid gap-4 text-sm sm:grid-cols-2"><div className="sm:col-span-2"><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Response ID</dt><dd><p className="mt-1 break-all font-mono text-xs select-all">{row.id || "Unavailable"}</p><p className="mt-1 text-xs text-slate-500">Keep this reference if you need help with this response.</p></dd></div><div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Email</dt><dd className="mt-1 break-all">{row.contact?.email}</dd></div><div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Phone</dt><dd className="mt-1 break-words">{row.contact?.phone || "Not provided"}</dd></div><div className="sm:col-span-2"><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Consent recorded</dt><dd className="mt-1 break-words">{row.contact?.recordedAt ? displayDate(row.contact.recordedAt) : "Date unavailable"} · {row.contact?.consentText || "Marketing opt-in not offered"}</dd></div><div className="sm:col-span-2"><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Answers</dt><dd className="mt-2 whitespace-pre-wrap break-words leading-relaxed">{row.grading.map(answer => `${answer.questionTitle}: ${answer.userAnswer}`).join("\n") || "Answers unavailable for this response."}</dd></div></dl><section aria-label="Recorded response activity" className="rounded-xl border border-stone-200 bg-white p-4 sm:p-5">
+            <div className="mt-5 space-y-5 rounded-xl bg-stone-50/70 p-4 sm:p-5">{row.id && <button type="button" disabled={loading || Boolean(error)} onClick={event => selectContactLink(row, event.currentTarget)} className="hq-secondary !px-3 !py-2"><Link2 size={15} aria-hidden="true"/>Manage saved result link</button>}<dl className="grid gap-4 text-sm sm:grid-cols-2"><div className="sm:col-span-2"><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Response ID</dt><dd><p className="mt-1 break-all font-mono text-xs select-all">{row.id || "Unavailable"}</p><p className="mt-1 text-xs text-slate-500">Keep this reference if you need help with this response.</p></dd></div><div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Email</dt><dd className="mt-1 break-all">{row.contact?.email}</dd></div><div><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Phone</dt><dd className="mt-1 break-words">{row.contact?.phone || "Not provided"}</dd></div><div className="sm:col-span-2"><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Consent recorded</dt><dd className="mt-1 break-words">{row.contact?.recordedAt ? displayDate(row.contact.recordedAt) : "Date unavailable"} · {row.contact?.consentText || "Marketing opt-in not offered"}</dd></div><div className="sm:col-span-2"><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Answers</dt><dd className="mt-2 whitespace-pre-wrap break-words leading-relaxed">{(row.grading || []).map(answer => `${answer.questionTitle}: ${answer.userAnswer}`).join("\n") || "Answers unavailable for this response."}</dd></div></dl><section aria-label="Recorded response activity" className="rounded-xl border border-stone-200 bg-white p-4 sm:p-5">
               <h3 className="flex items-center gap-2 text-sm font-semibold"><History size={17} aria-hidden="true"/>Recorded activity</h3>
               <dl className="mt-4 grid gap-3 text-xs sm:grid-cols-2"><div><dt className="font-semibold text-slate-600">Start source</dt><dd className="mt-1 break-words">{contactSourceLabel(context.source)}</dd></div><div><dt className="font-semibold text-slate-600">Start campaign</dt><dd className="mt-1 break-words">{contactCampaignLabel(context.campaign)}</dd></div></dl>
               {context.activity.length ? <ol className="mt-5 space-y-4 border-l border-stone-200 pl-4">{context.activity.map(event => <li key={event.kind} className="relative"><span aria-hidden="true" className="absolute -left-[21px] top-1.5 h-2 w-2 rounded-full bg-red-800"/><p className="text-sm font-medium">{contactActivityLabel[event.kind]}</p><time dateTime={event.at} className="mt-1 block text-xs text-slate-600">{displayDate(event.at)}</time></li>)}</ol> : <p className="mt-4 text-sm text-slate-600">No valid activity dates are available for this response.</p>}
               {context.history === "unavailable" && <p className="mt-4 text-xs leading-relaxed text-slate-600">Start and interaction history is unavailable. The saved response and contact details are still shown.</p>}
               {context.incomplete && <p className="mt-3 text-xs leading-relaxed text-slate-600">Some inconsistent or invalid activity dates could not be shown.</p>}
               <p className="mt-4 text-xs leading-relaxed text-slate-600">Times use your device’s timezone. Interaction means a recorded result view or action click, not a purchase. This is a partial history; question timing, saved-report visits and downloads are not recorded here.</p>
-            </section><div><h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Result details</h3>{row.marketing ? <MarketingResultCard result={row.marketing} creatorView/> : <p className="text-sm">{score.value === null ? score.label : `${score.value}% · ${score.label}`}{row.matchedTier?.message ? ` — ${row.matchedTier.message}` : ""}</p>}</div></div>
+            </section><div><h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Result details</h3>{row.marketing ? <MarketingResultCard result={row.marketing}/> : <p className="text-sm">{score.value === null ? score.label : `${score.value}% · ${score.label}`}{row.matchedTier?.message ? ` — ${row.matchedTier.message}` : ""}</p>}</div></div>
           </details>;
         })}</div>}
-        {matching.length > 0 && <nav aria-label="Contact pages" className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 px-5 py-4 sm:px-6"><p className="text-xs text-slate-500">Page {page.page} of {page.pages} · 25 per page</p><div className="flex gap-2"><button type="button" className="hq-secondary !px-3 !py-2 disabled:opacity-40" disabled={page.page <= 1} onClick={() => setRequestedPage(page.page - 1)}><ChevronLeft size={16} aria-hidden="true"/>Previous</button><button type="button" className="hq-secondary !px-3 !py-2 disabled:opacity-40" disabled={page.page >= page.pages} onClick={() => setRequestedPage(page.page + 1)}>Next<ChevronRight size={16} aria-hidden="true"/></button></div></nav>}
+        {page.matching > 0 && <nav aria-label="Contact pages" className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 px-5 py-4 sm:px-6"><p className="text-xs text-slate-500">Page {page.page} of {page.pages} · 25 per page</p><div className="flex gap-2"><button type="button" className="hq-secondary !px-3 !py-2 disabled:opacity-40" disabled={page.page <= 1} onClick={() => setRequestedPage(page.page - 1)}><ChevronLeft size={16} aria-hidden="true"/>Previous</button><button type="button" className="hq-secondary !px-3 !py-2 disabled:opacity-40" disabled={page.page >= page.pages} onClick={() => setRequestedPage(page.page + 1)}>Next<ChevronRight size={16} aria-hidden="true"/></button></div></nav>}
       </div>}
     </section>
     <ResultLinkManager formId={form.id} selection={linkSelection?.formId === form.id ? linkSelection : undefined} onReturnToContact={returnToContact}/>

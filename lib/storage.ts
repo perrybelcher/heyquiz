@@ -18,6 +18,7 @@ import { DEFAULT_FORMS } from "./default-forms";
 import {
   cloudEnabled,
   listRecords,
+  recordPages,
   readRecord,
   writeRecord,
   removeRecord,
@@ -66,16 +67,12 @@ export async function seedLocalForms(owner: string) {
 }
 export async function getAllForms(owner: string): Promise<FormSchemaType[]> {
   await seedLocalForms(owner);
-  const published = await listRecords<FormSchemaType>("published", owner);
+  const published = new Map((await listRecords<FormSchemaType>("published", owner)).map(row => [row.id, row.payload.publishedAt]));
   return (await listRecords<FormSchemaType>("forms", owner))
     .map((r) => ({
       ...r.payload,
       revision: r.version,
-      publishedAt:
-        published.find((p) => p.id === r.id)?.payload.publishedAt ||
-        (published.some((p) => p.id === r.id)
-          ? r.payload.createdAt || "published"
-          : undefined),
+      publishedAt: published.has(r.id) ? published.get(r.id) || r.payload.createdAt || "published" : undefined,
     }))
     .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
 }
@@ -101,6 +98,7 @@ export async function saveForm(
 ): Promise<FormSchemaType> {
   const form = FormSchema.parse(input);
   const previous = await ownedForm(form.id, owner);
+  if (previous?.archivedAt) throw new HttpError(409, "Restore this quiz from the archive before editing.");
   if (previous && previous.quizType !== form.quizType && (previous.quizType || form.quizType))
     throw new ValidationError("Change quiz type by creating a converted copy. The original quiz type cannot be changed in place.");
   validateFormReferences(form);
@@ -129,6 +127,7 @@ export async function saveForm(
   return { ...updated, revision: r.version };
 }
 export async function publishForm(form: FormSchemaType, owner: string) {
+  if (form.archivedAt) throw new HttpError(409, "Restore this quiz from the archive before publishing.");
   validateFlowRouting(form, true);
   await assertMetaReady(owner, form);
   const choiceProblems = choiceQuestionProblems(form);
@@ -151,6 +150,13 @@ export async function publishForm(form: FormSchemaType, owner: string) {
     ...form,
     publishedAt: new Date().toISOString(),
   });
+  // An archive may have closed the public link during publication validation.
+  // Never use the newer draft as the publication receipt.
+  const current = await ownedForm(form.id, owner);
+  if (!current || current.archivedAt) {
+    await removeRecord("published", form.id, owner);
+    throw new HttpError(409, "This quiz was removed from the library during publication.");
+  }
 }
 /** Pause new public starts only. Keep drafts, attempts, responses and private reports intact. */
 export async function pauseFormPublication(id: string, owner: string) {
@@ -176,10 +182,11 @@ export async function getSubmissionsByFormId(
   formId: string,
   owner: string,
 ): Promise<QuizSubmissionResult[]> {
-  return (await listRecords<QuizSubmissionResult>("submissions", owner))
-    .map((r) => r.payload)
-    .filter((s) => s.formId === formId)
-    .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+  const submissions: QuizSubmissionResult[] = [];
+  for await (const page of recordPages<QuizSubmissionResult>("submissions", owner, { formId })) {
+    for (const row of page) submissions.push(row.payload);
+  }
+  return submissions.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
 }
 export async function saveSubmission(
   submission: QuizSubmissionResult,
@@ -191,7 +198,6 @@ export async function saveSubmission(
   if (old) return old.payload;
   try {
     await writeRecord("submissions", id, owner, data, 0);
-    return data;
   } catch (error) {
     const concurrent = await readRecord<QuizSubmissionResult>(
       "submissions",
@@ -200,6 +206,14 @@ export async function saveSubmission(
     if (concurrent?.owner_id === owner) return concurrent.payload;
     throw error;
   }
+  // An attempt may have been open before the permanent deletion began.
+  // Normal archive and pause still allow those respondents to finish.
+  const source = await ownedForm(submission.formId, owner);
+  if (!source || source.deletionStartedAt) {
+    await deleteSubmission(id, submission.formId, owner);
+    throw new HttpError(410, "This quiz has been deleted.");
+  }
+  return data;
 }
 export async function deleteSubmission(
   id: string,

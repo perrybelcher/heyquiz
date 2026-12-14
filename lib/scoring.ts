@@ -54,7 +54,7 @@ export function gradeQuizSubmission(
       earned = expected.length
         ? Math.min(
             max,
-            Math.max(0, Math.round(((good - bad) / expected.length) * max)),
+            Math.max(0, ((good - bad) * max) / expected.length),
           )
         : 0;
       correct = expected.length > 0 && good === expected.length && bad === 0;
@@ -74,7 +74,7 @@ export function gradeQuizSubmission(
             [...(Array.isArray(v[r]) ? strings(v[r]) : [text(v[r])])].sort(),
           ),
       ).length;
-      earned = rows.length ? Math.round((max * matches) / rows.length) : 0;
+      earned = rows.length ? (max * matches) / rows.length : 0;
       correct = matches === rows.length;
       key = Object.entries(q.matrixAnswerKey)
         .map(([r, a]) => `${r}: ${Array.isArray(a) ? a.join(", ") : a}`)
@@ -98,8 +98,10 @@ export function gradeQuizSubmission(
       explanation: q.explanation,
     });
   }
-  const percentageScore = totalPointsPossible
-    ? Math.min(100, Math.round((totalPointsEarned / totalPointsPossible) * 100))
+  // Keep fractional credit through aggregation. Reserve 100% for full marks
+  // even when a small deduction would round away on a large quiz.
+  const percentageScore = totalPointsEarned < totalPointsPossible
+    ? Math.min(99, Math.round((totalPointsEarned / totalPointsPossible) * 100))
     : 100;
   const matchedTier =
     form.outcomeTiers.find((t) => t.id === path.tierId) ||

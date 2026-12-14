@@ -1,6 +1,6 @@
 import { ownedForm, getSubmissionsByFormId } from "@/lib/storage";
-import { apiError, requireUser, HttpError } from "@/lib/auth";
-import { listRecords } from "@/lib/records";
+import { requireUser, apiError, HttpError } from "@/lib/auth";
+import { formRecords } from "@/lib/form-records";
 import type { LandingVisit } from "@/lib/landing-visit";
 import type { Attempt } from "@/lib/attempts";
 import { summarizeAnalytics } from "@/lib/analytics";
@@ -15,7 +15,7 @@ export async function GET(req: Request, { params }: {
         if (!form)
             throw new HttpError(404, "Quiz not found.");
         const { range, filters } = parseAnalyticsQuery(new URL(req.url).searchParams);
-        const [attempts, submissions, visits] = await Promise.all([listRecords<Attempt>("attempts", user.id), getSubmissionsByFormId(id, user.id), listRecords<LandingVisit>("landing_visits", user.id)]);
+        const [attempts, submissions, visits] = await Promise.all([formRecords<Attempt>("attempts", user.id, id), getSubmissionsByFormId(id, user.id), formRecords<LandingVisit>("landing_visits", user.id, id)]);
         return Response.json(summarizeAnalytics(form, attempts, submissions, range, Date.now(), visits, filters), { headers: { "Cache-Control": "private, no-store" } });
     }
     catch (error) {

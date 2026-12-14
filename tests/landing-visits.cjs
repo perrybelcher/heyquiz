@@ -4,6 +4,9 @@ const root=path.resolve(__dirname,'..'),load=Module._load;Module._load=function(
 process.env.SESSION_SECRET='isolated-landing-visit-regression-not-production';
 const {LANDING_VISIT_WINDOW_MS:windowMs}=require('../lib/landing-visit.ts'),{summarizeLandingVisits}=require('../lib/landing-analytics.ts'),{summarizeAnalytics}=require('../lib/analytics.ts'),{createLandingVisitClient,boundedLandingToken}=require('../lib/landing-visit-client.ts');
 const records=require('../lib/records.ts'),memory=new Map();records.readRecord=async(kind,id)=>structuredClone(memory.get(`${kind}:${id}`)||null);records.writeRecord=async(kind,id,owner,payload,expected)=>{const key=`${kind}:${id}`,old=memory.get(key);if(expected!==undefined&&(old?.version||0)!==expected)throw new records.ConflictError();const row={kind,id,owner_id:owner,payload:structuredClone(payload),version:(old?.version||0)+1};memory.set(key,row);return structuredClone(row);};records.listRecords=async(kind,owner)=>structuredClone([...memory.values()].filter(r=>r.kind===kind&&(!owner||r.owner_id===owner)));
+records.recordPages = async function* (kind, who, {formId, contactOnly}) {
+  yield (await records.listRecords(kind, who)).filter(r => (kind === 'attempts' ? r.payload.form.id : r.payload.formId) === formId && (!contactOnly || r.payload.contact));
+};
 const auth=require('../lib/auth.ts');let signedIn='local';auth.currentUser=async()=>signedIn?{id:signedIn}:null;auth.requireUser=async()=>{if(!signedIn)throw new auth.HttpError(401,'Sign in');return{id:signedIn};};
 const {recordLandingVisit,verifiedLandingVisit}=require('../lib/landing-visits.ts'),{FormSchema}=require('../lib/schema.ts'),{createAttempt}=require('../lib/attempts.ts'),visitRoute=require('../app/api/forms/[id]/visit/route.ts'),startRoute=require('../app/api/forms/[id]/start/route.ts'),analyticsRoute=require('../app/api/forms/[id]/analytics/route.ts');
 let checks=0;const pass=name=>{checks++;console.log('PASS '+name);};

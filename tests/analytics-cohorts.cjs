@@ -41,7 +41,7 @@ test('all metrics reconcile to one source/campaign/version cohort',()=>{
  const a=summary({source:'utm:newsletter',campaign:'value:Autumn',version:'published:'+v1});
  assert.equal(a.starts,2);assert.equal(a.completions,1);assert.equal(a.leads,1);assert.equal(a.consentedLeads,1);assert.equal(a.completionRate,50);assert.equal(a.leadRate,50);assert.equal(a.medianSeconds,120);assert.equal(a.timedCompletions,1);assert.equal(a.resultViews,1);assert.equal(a.offerClicks,1);assert.equal(a.offerClickRate,100);assert.equal(a.trackedCompletions,1);assert.equal(a.measuredSessions,2);assert.equal(a.quietSessions,1);
  assert.equal(a.days.reduce((n,d)=>n+d.starts,0),2);assert.equal(a.days.reduce((n,d)=>n+d.completions,0),1);assert.equal(a.days.reduce((n,d)=>n+d.leads,0),1);
- assert.deepEqual(a.segments,[{title:'First result',completions:1,leads:1,clicks:1}]);
+ assert.deepEqual(a.segments,[{id:a.segments[0].id,label:'First result',title:'First result',completions:1,leads:1,clicks:1}]);
  assert.equal(a.questions.find(q=>q.questionId==='choice').reached,2);assert.equal(a.questions.find(q=>q.questionId==='removed').quiet,1);
  assert.equal(a.answerDistributions.linkedCompletions,1);assert.equal(a.answerDistributions.withStoredAnswers,1);assert.equal(a.answerDistributions.questions.find(q=>!q.current).answered,1);
  assert.equal(a.attribution.sources.reduce((n,s)=>n+s.starts,0),2);assert.equal(a.attribution.campaigns.reduce((n,s)=>n+s.completions,0),1);

@@ -1,6 +1,6 @@
 {
   "name": "quizcraft",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -9,6 +9,10 @@
     "lint": "eslint",
     "test": "node tests/regression.cjs && node tests/choice-publication.cjs && node tests/answer-branching.cjs && node tests/basic-leads.cjs && node tests/report-contact-identity.cjs && node tests/report-responses.cjs",
     "test:reliability": "node tests/save-errors.cjs && node tests/account-sessions.cjs && node tests/draft-reliability.cjs && node tests/autosave-reliability.cjs && node tests/panel-draft-reliability.cjs && node tests/session-client.cjs",
+    "test:reporting-reliability": "node tests/quiz-archive.cjs && node tests/report-pages.cjs && node tests/cloud-pagination.cjs && node tests/publication-receipt.cjs && npm run test:integrations",
+    "test:browser-reporting-reliability": "node tests/browser-quiz-archive.cjs && node tests/browser-editor-pages.cjs && node tests/browser-report-tabs.cjs && node tests/browser-contacts-navigation.cjs && node tests/browser-publish-revert.cjs && node tests/browser-integration-health.cjs",
+    "test:quiz-integrity": "node tests/scoring-analytics-accuracy.cjs && node tests/image-answer-scoring.cjs && node tests/timed-flow-submit.cjs && node tests/autosave-reliability.cjs && node tests/publication-receipt.cjs && node tests/publication-pause.cjs && node tests/experiment-lifecycle.cjs && node tests/experiment-plan-api.cjs && node tests/experiment-evidence.cjs && node tests/experiment-evidence-independent.cjs",
+    "test:browser-quiz-integrity": "node tests/browser-publish-revert.cjs && node tests/browser-upload-answers.cjs && node tests/browser-timed-flow.cjs && node tests/browser-experiments.cjs",
     "test:browser-reliability": "node tests/browser-reliability.cjs",
     "test:hosted-session-reliability": "node tests/hosted-session-reliability.cjs",
     "test:workspace": "node tests/workspace-navigation.cjs && node tests/workspace-header.cjs && node tests/workspace-screens.cjs && node tests/editor-workspace-navigation.cjs && node tests/profile.cjs && node tests/creation-auth-return.cjs && node tests/workspace-contacts-page.cjs",

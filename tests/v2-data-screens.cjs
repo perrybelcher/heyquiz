@@ -16,7 +16,14 @@ const { InterfaceProvider } = require('../components/v2/InterfaceContext.tsx');
 const Contacts = require('../components/ContactsOverview.tsx').default;
 const Reports = require('../components/ReportsOverview.tsx').default;
 const Tabs = require('../components/ReportTabs.tsx').default;
-const render = (version, Component, props) => renderToStaticMarkup(React.createElement(InterfaceProvider, {version}, React.createElement(Component, props)));
+const render = (version, Component, props) => {
+  if (Component === Contacts || Component === Reports) {
+    const all = Component === Contacts ? props.contacts : props.quizzes;
+    const rows = all.filter(item => !props.initialQuiz || item.formId === props.initialQuiz);
+    props = { ...props, initial: {rows,total:all.length,matching:rows.length,start:rows.length?1:0,end:rows.length,page:1,pages:1} };
+  }
+  return renderToStaticMarkup(React.createElement(InterfaceProvider, {version}, React.createElement(Component, props)));
+};
 const contact = (id, name, consent) => ({ id, formId: 'quiz/one', submittedAt: '2026-10-29T12:30:00Z', totalPointsPossible: 0, totalPointsEarned: 0, percentageScore: 100, passed: true, grading: [], contact: { name, email: 'sample@example.test', marketingConsent: consent } });
 for (const version of ['v1', 'v2']) {
   const html = render(version, Contacts, { contacts: [contact('attempt-1', 'Alex First', true), contact('attempt-2', 'Alex Again', false)], quizzes: [{id:'quiz/one',title:'Readiness'}] });

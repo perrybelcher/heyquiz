@@ -1,4 +1,5 @@
 import { outcomePresentation } from "./result-presentation";
+import { displayPoints } from "./submission-reporting";
 import { ReportDesignSchema, safeReportUrl, type ReportDesign } from "./report-design";
 import { PdfRenderError } from "./result-pdf-errors";
 export { PdfRenderError } from "./result-pdf-errors";
@@ -120,7 +121,7 @@ export function buildResultPdfModel(input: unknown): ResultPdfModel {
     if (result.marketing === undefined) {
         heading(text(report.heading), 1); paragraph(text(report.message));
         const possible = number(result.totalPointsPossible), earned = number(result.totalPointsEarned), percentage = number(result.percentageScore, 100);
-        if (possible > 0) { add({ kind: "score", label: "Score", value: percentage }); label(earned + " of " + possible + " points"); }
+        if (possible > 0) { add({ kind: "score", label: "Score", value: percentage }); label(displayPoints(earned) + " of " + possible + " points"); }
         if (!design || design.sections.includes("action")) {
             const ctaValue = design?.cta ?? report.cta;
             if (ctaValue !== undefined) { const cta = object(ctaValue); link(cta.url, text(cta.label), "Continue"); }

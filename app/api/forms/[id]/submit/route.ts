@@ -8,8 +8,9 @@ import { evaluateMarketing } from "@/lib/marketing";
 import { apiError, checkOrigin, HttpError } from "@/lib/auth";
 import { getAttempt, publicResult } from "@/lib/attempts";
 import { saveSubmission } from "@/lib/storage";
-import { writeRecord, readRecord } from "@/lib/records";
+import { ConflictError, writeRecord, readRecord } from "@/lib/records";
 import { gradeQuizSubmission } from "@/lib/scoring";
+import { isUnansweredChoiceBranch } from "@/lib/flow-routing";
 import {
   record,
   resolvePath,
@@ -35,7 +36,7 @@ export async function POST(
       const stored = !a.preview
         ? await readRecord<QuizSubmissionResult>("submissions", r.id)
         : null;
-      if (!a.preview) scheduleDeliveries(r.owner_id, id);
+      if (!a.preview) scheduleDeliveries(r.owner_id, id, r.id);
       return Response.json(
         publicResult(
           stored?.owner_id === r.owner_id ? stored.payload : a.result,
@@ -49,11 +50,12 @@ export async function POST(
         : undefined;
     const answers: Answers = record(b.answers);
     const path = resolvePath(form, answers);
-    if (path.incomplete) throw new HttpError(422, "This quiz has an unconnected answer. Ask the quiz owner to review its flow.");
     const timedOut = Boolean(
       form.settings.timerMinutes &&
         Date.now() - a.startedAt >= form.settings.timerMinutes * 60000,
     );
+    if (path.incomplete && !(timedOut && isUnansweredChoiceBranch(form, answers, path.questions.at(-1))))
+      throw new HttpError(422, "This quiz has an unconnected answer. Ask the quiz owner to review its flow.");
     const clean: Answers = {};
     for (const q of path.questions) {
       const value = answers[q.id];
@@ -130,13 +132,25 @@ export async function POST(
     const saved = a.preview
       ? result
       : await saveSubmission(result, r.owner_id, r.id);
-    await writeRecord("attempts", r.id, r.owner_id, {
-      ...a,
-      completed: true,
-      completedAt: Date.now(),
-      result: saved,
-    });
-    if (!a.preview) scheduleDeliveries(r.owner_id, id);
+    // Progress and uploads may have changed the attempt. Never recreate an
+    // attempt removed by permanent deletion while the submission was saving.
+    let current = r;
+    for (let retry = 0; ; retry++) {
+      try {
+        await writeRecord("attempts", r.id, r.owner_id, {
+          ...current.payload,
+          completed: true,
+          completedAt: Date.now(),
+          result: saved,
+        }, current.version);
+        break;
+      } catch (error) {
+        if (!(error instanceof ConflictError) || retry >= 3) throw error;
+        current = await getAttempt(b.token, id);
+        if (current.payload.completed) break;
+      }
+    }
+    if (!a.preview) scheduleDeliveries(r.owner_id, id, r.id);
     return Response.json(publicResult(saved, form));
   } catch (e) {
     return apiError(e);

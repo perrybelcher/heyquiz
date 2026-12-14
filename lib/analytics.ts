@@ -1,3 +1,4 @@
+import { contactResultKey } from "./contact-filters";
 import { summarizeLandingVisits } from "./landing-analytics";
 import type { LandingVisit } from "./landing-visit";
 import { createHash } from "node:crypto";
@@ -160,17 +161,29 @@ export function summarizeAnalytics(form: FormSchemaType, rows: {
     }>();
     for (const a of completed) {
         const title = a.result?.marketing?.title || a.result?.matchedTier?.title || (a.result ? "Completed" : "Result unavailable");
-        const row = segments.get(title) || { title, completions: 0, leads: 0, clicks: 0 };
+        const key = a.result ? contactResultKey(a.result) : "unavailable";
+        const row = segments.get(key) || { title, completions: 0, leads: 0, clicks: 0 };
         row.completions++;
         row.leads += Number(Boolean(a.result?.contact));
         row.clicks += Number(Boolean(a.offerClickedAt && a.resultViewedAt));
-        segments.set(title, row);
+        segments.set(key, row);
     }
+    // Use stable saved identity order for duplicate labels, independent of conversion counts.
+    const titles = new Map<string, number>();
+    for (const {title} of segments.values()) titles.set(title, (titles.get(title) || 0) + 1);
+    const occurrences = new Map<string, number>();
+    const segmentRows = [...segments.keys()].sort().map(key => {
+        const row = segments.get(key)!;
+        const index = (occurrences.get(row.title) || 0) + 1;
+        occurrences.set(row.title, index);
+        return { ...row, id: createHash("sha256").update(key).digest("hex"),
+            label: titles.get(row.title)! > 1 ? `${row.title} · Saved result ${index}` : row.title };
+    });
     // A stored preview response is known, not an unlinked public response.
     const allIds = new Set(rows.filter(r => r.payload.form.id === form.id).map(a => a.id));
     const previous = range === "all" ? [] : cohort.filter(r => r.payload.startedAt >= cutoff - Number(range) * 86400000 && r.payload.startedAt < cutoff);
     const previousRate = rate(previous.filter(r => r.payload.completed || stored.has(r.id)).length, previous.length);
     const completionRate = rate(completed.length, entries.length);
-    return { cohort: { filters: { ...filters }, labels: analyticsFilterLabels(filters), active: hasAnalyticsFilters(filters), options: analyticsOptions([...dimensions.values()]), optionsScope: "all-retained-starts" as const, landingScope: "unfiltered" as const, unlinkedSubmissionsScope: "date-only-unassignable" as const }, landing: summarizeLandingVisits(form.id, visits, rows, cutoff, now), range, generatedAt: new Date(now).toISOString(), starts: entries.length, completions: completed.length, leads: leads.length, consentedLeads: leads.filter(a => a.result?.contact?.marketingConsent).length, completionRate, leadRate: rate(leads.length, entries.length), medianSeconds, timedCompletions: durations.length, resultViews: resultViews.length, offerClicks: clicks.length, offerClickRate: rate(clicks.length, resultViews.length), trackedCompletions: finishedTracked.length, measuredSessions: instrumented.length, quietSessions: entries.filter(quiet).length, completionChange: completionRate !== null && previousRate !== null ? Math.round((completionRate - previousRate) * 10) / 10 : null, previousStarts: previous.length, answerDistributions: answerPatterns(form, entries), attribution: summarizeAttribution(entries), questions, days, segments: [...segments.values()].sort((a, b) => b.completions - a.completions), unlinkedSubmissions: submissions.filter(s => s.formId === form.id && !allIds.has(s.id || "") && Date.parse(s.submittedAt) >= cutoff && Date.parse(s.submittedAt) <= now).length };
+    return { cohort: { filters: { ...filters }, labels: analyticsFilterLabels(filters), active: hasAnalyticsFilters(filters), options: analyticsOptions([...dimensions.values()]), optionsScope: "all-retained-starts" as const, landingScope: "unfiltered" as const, unlinkedSubmissionsScope: "date-only-unassignable" as const }, landing: summarizeLandingVisits(form.id, visits, rows, cutoff, now), range, generatedAt: new Date(now).toISOString(), starts: entries.length, completions: completed.length, leads: leads.length, consentedLeads: leads.filter(a => a.result?.contact?.marketingConsent).length, completionRate, leadRate: rate(leads.length, entries.length), medianSeconds, timedCompletions: durations.length, resultViews: resultViews.length, offerClicks: clicks.length, offerClickRate: rate(clicks.length, resultViews.length), trackedCompletions: finishedTracked.length, measuredSessions: instrumented.length, quietSessions: entries.filter(quiet).length, completionChange: completionRate !== null && previousRate !== null ? Math.round((completionRate - previousRate) * 10) / 10 : null, previousStarts: previous.length, answerDistributions: answerPatterns(form, entries), attribution: summarizeAttribution(entries), questions, days, segments: segmentRows.sort((a, b) => b.completions - a.completions), unlinkedSubmissions: submissions.filter(s => s.formId === form.id && !allIds.has(s.id || "") && Date.parse(s.submittedAt) >= cutoff && Date.parse(s.submittedAt) <= now).length };
 }
 export type AnalyticsSummary = ReturnType<typeof summarizeAnalytics>;

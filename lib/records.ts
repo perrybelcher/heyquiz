@@ -100,6 +100,92 @@ export async function readRecord<T>(
     );
   }
 }
+export interface RecordPageOptions {
+  after?: string;
+  limit?: number;
+  formId?: string;
+  formIds?: string[];
+  summaryOnly?: boolean;
+  contactOnly?: boolean;
+  states?: string[];
+  attemptIds?: string[];
+  dueAt?: number;
+  enabled?: boolean;
+}
+
+/** Cursor pages may be shorter than requested. Only an empty page means EOF. */
+export async function* recordPages<T>(
+  kind: string, owner?: string, options: RecordPageOptions = {},
+): AsyncGenerator<StoredRecord<T>[]> {
+  safe(kind);
+  const { formId, contactOnly, states, dueAt, enabled, limit = 200 } = options;
+  let cursor = options.after || "";
+  if (cursor) safe(cursor);
+  if (formId !== undefined) safe(formId);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500 || (dueAt !== undefined && !Number.isSafeInteger(dueAt)))
+    throw new ValidationError("Invalid record page.");
+  if (options.formIds?.length === 0) return;
+  if (options.formIds && (formId !== undefined || options.formIds.length > 50)) throw new ValidationError("Invalid quiz filter.");
+  if ((states && !states.length) || options.attemptIds?.length === 0) return;
+  if (cloudEnabled()) {
+    const query = new URLSearchParams({ kind: "eq." + kind, select: "*", order: "id.asc", limit: String(limit) });
+    if (options.summaryOnly) query.set("select", "id,owner_id,kind,version,formId:payload->>formId,submittedAt:payload->>submittedAt");
+    if (options.formIds) query.set(kind === "attempts" ? "payload->form->>id" : "payload->>formId", "in.(" + options.formIds.map(safe).join(",") + ")");
+    if (owner !== undefined) query.set("owner_id", "eq." + owner);
+    if (formId !== undefined) query.set(kind === "attempts" ? "payload->form->>id" : "payload->>formId", "eq." + formId);
+    if (contactOnly) query.set("payload->>contact", "not.is.null");
+    if (options.attemptIds) query.set("payload->>attemptId", "in.(" + options.attemptIds.map(safe).join(",") + ")");
+    if (states) query.set("payload->>state", "in.(" + states.map(safe).join(",") + ")");
+    if (enabled !== undefined) query.set("payload->>enabled", "eq." + enabled);
+    if (dueAt !== undefined) query.set("payload->nextAttemptAt", "lte." + dueAt);
+    for (;;) {
+      if (cursor) query.set("id", "gt." + cursor);
+      const page = await cloudJson<StoredRecord<T>[]>(await supabaseFetch("/rest/v1/hq_records?" + query));
+      if (!page.length) return;
+      const next = safe(page[page.length - 1].id);
+      if (next === cursor) throw new Error("Cloud storage pagination did not advance.");
+      if (options.summaryOnly) {
+        yield page.map(row => {
+          const { formId, submittedAt, ...metadata } = row as StoredRecord<T> & { formId: string; submittedAt: string };
+          return { ...metadata, payload: { formId, submittedAt } as T };
+        });
+      } else yield page;
+      cursor = next;
+    }
+  }
+  let names: string[];
+  try {
+    names = await fs.readdir(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dataDirectory(), kind));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw localStorageError(e);
+  }
+  const ids = names.filter(name => name.endsWith(".json")).map(name => name.slice(0, -5)).filter(id => id > cursor).sort();
+  let page: StoredRecord<T>[] = [];
+  for (let i = 0; i < ids.length; i += 32) {
+    const rows = await Promise.all(ids.slice(i, i + 32).map(id => readRecord<T>(kind, id)));
+    for (const row of rows) {
+      if (!row || (owner !== undefined && row.owner_id !== owner)) continue;
+      const data = row.payload as { form?: { id?: string }; formId?: string; submittedAt?: string; attemptId?: string; contact?: unknown; state?: string; enabled?: boolean; nextAttemptAt?: number };
+      if (formId !== undefined && (kind === "attempts" ? data.form?.id : data.formId) !== formId) continue;
+      if (options.formIds && !options.formIds.includes((kind === "attempts" ? data.form?.id : data.formId) || "")) continue;
+      if (contactOnly && !data.contact) continue;
+      if (options.attemptIds && !options.attemptIds.includes(data.attemptId || "")) continue;
+      if (states && !states.includes(data.state || "")) continue;
+      if (enabled !== undefined && data.enabled !== enabled) continue;
+      if (dueAt !== undefined && !(typeof data.nextAttemptAt === "number" && data.nextAttemptAt <= dueAt)) continue;
+      page.push(options.summaryOnly ? { ...row, payload: { formId: data.formId, submittedAt: data.submittedAt } as T } : row);
+      if (page.length === limit) { yield page; page = []; }
+    }
+  }
+  if (page.length) yield page;
+}
+
+export async function recordPage<T>(kind: string, owner?: string, options?: RecordPageOptions): Promise<StoredRecord<T>[]> {
+  for await (const page of recordPages<T>(kind, owner, options)) return page;
+  return [];
+}
+
 export async function listRecords<T>(
   kind: string,
   owner?: string,

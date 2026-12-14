@@ -1,7 +1,8 @@
+import { recordFailure } from "@/lib/diagnostics";
 import { createHash, randomUUID } from "node:crypto";
-import { apiError, checkOrigin, requireUser, HttpError } from "@/lib/auth";
+import { requireUser, apiError, checkOrigin, HttpError } from "@/lib/auth";
 import { listRecords, readRecord, writeRecord, removeRecord } from "@/lib/records";
-import { experimentStats, type Experiment } from "@/lib/experiments";
+import { experimentBlockers, experimentStats, listVariantStates, type Experiment } from "@/lib/experiments";
 import type { Attempt } from "@/lib/attempts";
 import type { FormSchemaType, QuizSubmissionResult } from "@/lib/schema";
 import { ExperimentLaunchSchema, experimentSnapshotJson, readExperimentBody, ExperimentRequestError, assertExperimentEvidencePlan } from "@/lib/experiment-plan";
@@ -14,10 +15,12 @@ export async function GET() {
     const [experiments, forms, attempts, submissions] = await Promise.all([listRecords<Experiment>("experiments", user.id), listRecords<FormSchemaType>("published", user.id), listRecords<Attempt>("attempts", user.id), listRecords<QuizSubmissionResult>("submissions", user.id)]);
     const saved = new Map(submissions.map(s => [s.id, s.payload]));
     const measured = attempts.map(a => ({ ...a.payload, completed: Boolean(a.payload.completed || saved.has(a.id)), result: saved.get(a.id) }));
-    return Response.json({ forms: forms.map(r => ({ id: r.id, title: r.payload.title, captureEnabled: r.payload.capture?.enabled === true, snapshotKey: snapshotKey(r.payload) })), experiments: experiments.map(r => {
+    const states = await listVariantStates(experiments, user.id, new Set(forms.map(form => form.id)));
+    const listing = await Promise.all(experiments.map(async r => {
       const evidence = ExperimentEvidenceSchema.safeParse(r.payload.evidence);
-      return { id: r.id, name: r.payload.name, active: r.payload.active, createdAt: r.payload.createdAt, ...(r.payload.plan ? { plan: r.payload.plan } : {}), ...(evidence.success ? { evidence: evidence.data } : {}), titles: r.payload.variants.map(f => f.title), stats: experimentStats(r.id, measured) };
-    }).sort((a,b) => b.createdAt-a.createdAt) }, { headers: { "Cache-Control": "private, no-store" } });
+      return { id: r.id, name: r.payload.name, active: r.payload.active, blockers: await experimentBlockers(r, states), createdAt: r.payload.createdAt, ...(r.payload.plan ? { plan: r.payload.plan } : {}), ...(evidence.success ? { evidence: evidence.data } : {}), titles: r.payload.variants.map(f => f.title), stats: experimentStats(r.id, measured) };
+    }));
+    return Response.json({ forms: forms.map(r => ({ id: r.id, title: r.payload.title, captureEnabled: r.payload.capture?.enabled === true, snapshotKey: snapshotKey(r.payload) })), experiments: listing.sort((a,b) => b.createdAt-a.createdAt) }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (e) { const response = apiError(e instanceof ExperimentRequestError ? new HttpError(e.status, e.message) : e); response.headers.set("Cache-Control", "private, no-store"); return response; }
 }
 export async function POST(req: Request) {
@@ -49,7 +52,15 @@ export async function POST(req: Request) {
         try {
           const fresh = await readRecord<Experiment>("experiments", id);
           if (!fresh || fresh.id !== id || fresh.kind !== "experiments" || fresh.owner_id !== user.id || fresh.version !== 1 || !await removeRecord("experiments", id, user.id)) throw Error();
-        } catch { throw new HttpError(503, "The source changed while the test was being created and cleanup could not be confirmed. Reload your tests before trying again."); }
+        } catch {
+          // A test may already exist. Avoid encouraging a duplicate launch
+          // while the creator checks the affected variant in the listing.
+          const reference = recordFailure("api", 503);
+          return Response.json({
+            error: "The source changed while the test was being created and cleanup could not be confirmed. Reload your tests before trying again.",
+            reference,
+          }, { status: 503, headers: { "Cache-Control": "private, no-store", "X-Pippi-Reference": reference } });
+        }
         throw error;
       }
     }

@@ -4,7 +4,7 @@ import { schedulerStatus } from "@/lib/integrations/scheduler";
 import { nangoConfigured } from "@/lib/integrations/nango";
 import { after } from "next/server";
 import { z } from "zod";
-import { apiError, checkOrigin, requireUser, HttpError } from "@/lib/auth";
+import { requireUser, apiError, checkOrigin, HttpError } from "@/lib/auth";
 import { rateLimit } from "@/lib/rate-limit";
 import {
   connections,
@@ -15,6 +15,7 @@ import {
   createTest,
   retryDelivery,
   dispatch,
+  deliver,
   deliveryAllowed,
 } from "@/lib/integrations/service";
 export const runtime = "nodejs";
@@ -32,6 +33,8 @@ export async function GET(_req: Request, { params }: Context) {
         deliveries: await deliveryHistory(id, user.id),
         schedulerConfigured: scheduler.configured,
         schedulerCadence: scheduler.cadence,
+        schedulerHealth: scheduler.health,
+        schedulerLastSuccessAt: scheduler.lastSuccessAt,
         deliveryAllowed: deliveryAllowed(),
         nangoConfigured: nangoConfigured(),
         configuredProviders: nangoProviders.filter(p => nangoConfigured(p)),
@@ -86,10 +89,14 @@ export async function POST(req: Request, { params }: Context) {
     let deliveryId: string | undefined;
     if (body.action === "test")
       deliveryId = await createTest(id, user.id, body.id!);
-    if (body.action === "retry") await retryDelivery(id, user.id, body.id!);
+    if (body.action === "retry") {
+      await retryDelivery(id, user.id, body.id!);
+      deliveryId = body.id!;
+    }
     after(async () => {
       try {
-        await dispatch(user.id, id);
+        if (deliveryId) await deliver(deliveryId, user.id);
+        else await dispatch(user.id, id);
       } catch {
         console.error(
           "Integration dispatch failed; saved delivery records can be retried.",

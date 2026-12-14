@@ -20,7 +20,8 @@ const resolveForm = cache(async (id: string, preview: boolean) => {
     if (!preview)
         return getPublishedForm(id);
     const user = await currentUser();
-    return user ? ownedForm(id, user.id) : null;
+    const draft = user ? await ownedForm(id, user.id) : null;
+    return draft?.archivedAt ? null : draft;
 });
 export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
     const form = await resolveForm((await params).id, (await searchParams).preview === "1");

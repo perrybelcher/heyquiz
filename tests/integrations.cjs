@@ -478,10 +478,15 @@ async function due(r) {
         assert.equal(await job("recover"), undefined);
         const old = await readRecord("submissions", r.id);
         await writeRecord("submissions", r.id, owner, r, old.version);
-        await s.dispatch(owner, formId, async () => ({
-          status: 200,
-          body: JSON.stringify({ contact: { id: "recovered" } }),
-        }));
+        // A newly queued deterministic ID can precede the worker cursor.
+        // Confirm bounded recovery across the wrap as well as a fresh scan.
+        for (let run = 0; run < 3; run++) {
+          await s.dispatch(owner, formId, async () => ({
+            status: 200,
+            body: JSON.stringify({ contact: { id: "recovered" } }),
+          }));
+          if ((await job("recover"))?.payload.state === "delivered") break;
+        }
         assert.equal((await job("recover")).payload.state, "delivered");
         await s.dispatch(owner, formId, async () => {
           throw Error("duplicate delivery");
@@ -514,7 +519,7 @@ async function due(r) {
       assert.equal(await authorizeScheduler("Bearer " + token), true);
       assert.equal(await authorizeScheduler("Bearer " + "wrong".repeat(10)), false);
       assert.equal(await authorizeScheduler(null), false);
-      assert.deepEqual(await schedulerStatus(), { configured: true, cadence: "minute" });
+      assert.deepEqual(await schedulerStatus(), { configured: true, cadence: "minute", health: "unverified", lastSuccessAt: null });
       const row = await readRecord("meta", "integration-worker-auth");
       await writeRecord("meta", row.id, "system", { ...row.payload, enabled: false }, row.version);
       assert.equal(await authorizeScheduler("Bearer " + token), false);
@@ -542,6 +547,132 @@ async function due(r) {
         };
         assert.equal((await sendHttps("https://example.com/hook", "{}", {})).status, 302);
       } finally { dns.lookup = lookup; https.request = request; }
+    });
+    process.env.HEYQUIZ_DATA_DIR = path.join(temp, "incremental");
+    const records = require("../lib/records.ts");
+    await writeRecord("forms", formId, owner, { id: formId, questions: [] });
+    const destination = await s.saveConnection(formId, owner, defaults);
+    const sent = [];
+    const sender = async (_, body) => { sent.push(JSON.parse(body).responseId); return { status: 200, body: "" }; };
+    await check("New submissions target only their own jobs without history scans", async () => {
+      for (const id of ["first", "second", "third"]) await writeRecord("submissions", id, owner, result(id));
+      const originalPage = records.recordPage, originalPages = records.recordPages, originalList = records.listRecords;
+      try {
+        records.recordPage = records.listRecords = () => { throw Error("unexpected scan"); };
+        records.recordPages = (kind, who, options) => {
+          assert.equal(kind, "integrations");
+          assert.equal(who, owner);
+          assert.equal(options.formId, formId);
+          return originalPages(kind, who, options);
+        };
+        await s.dispatchSubmission(owner, formId, "second", sender);
+        await s.dispatchSubmission(owner, formId, "second", sender);
+        await s.dispatchSubmission("other", formId, "first", sender);
+        await s.dispatchSubmission(owner, "other", "first", sender);
+        assert.deepEqual(sent, ["second"]);
+      } finally {
+        records.recordPage = originalPage;
+        records.recordPages = originalPages;
+        records.listRecords = originalList;
+      }
+    });
+    await check("Reconciliation advances with short pages, wraps for late capture and skips active leases", async () => {
+      const first = await readRecord("submissions", "first");
+      await s.enqueueSubmission(owner, first.payload);
+      const held = await job("first", destination.id);
+      await writeRecord("deliveries", held.id, owner, { ...held.payload, state: "sending", leaseUntil: Date.now() + 90000 }, held.version);
+      const original = records.recordPage;
+      const cursors = [];
+      try {
+        records.recordPage = (kind, who, options) => {
+          if (kind === "submissions") {
+            assert.equal(who, owner);
+            assert.equal(options.formId, formId);
+            assert.equal(options.contactOnly, true);
+            assert.equal(options.limit, 10);
+            cursors.push(options.after);
+          } else if (kind === "integrations") {
+            assert.equal(options.limit, 5);
+            assert.equal(options.enabled, true);
+          } else {
+            assert.equal(kind, "deliveries");
+            assert.equal(options.limit, 30);
+            assert.deepEqual(options.states, ["pending", "sending"]);
+            assert.ok(options.dueAt <= Date.now());
+          }
+          return original(kind, who, { ...options, limit: 1 });
+        };
+        for (let i = 0; i < 5; i++) await s.dispatch(undefined, undefined, sender);
+        assert.deepEqual(sent, ["second", "third"]);
+        assert.deepEqual(cursors.slice(0, 4), [undefined, "first", "second", "third"]);
+        await writeRecord("submissions", "earlier", owner, result("earlier"));
+        const latest = await job("first", destination.id);
+        await writeRecord("deliveries", latest.id, owner, { ...latest.payload, leaseUntil: 1 }, latest.version);
+        for (let i = 0; i < 6; i++) await s.dispatch(undefined, undefined, sender);
+        assert.deepEqual([...sent].sort(), ["earlier", "first", "second", "third"]);
+      } finally { records.recordPage = original; }
+    });
+    await check("Worker limits each delivery batch and resumes on the next run", async () => {
+      const queued = [];
+      for (let i = 0; i < 13; i++) queued.push(await s.createTest(formId, owner, destination.id));
+      const deliveries = [];
+      const collect = async (_, body) => { deliveries.push(JSON.parse(body).eventId); return { status: 204, body: "" }; };
+      for (let attempt = 0; attempt < 4 && deliveries.length < queued.length; attempt++) {
+        const run = await s.dispatch(owner, formId, collect);
+        assert.ok(run.processed <= 10);
+      }
+      assert.deepEqual(deliveries.sort(), queued.sort());
+    });
+    await check("Only authorized, enabled worker calls record heartbeat and distinguish failures from successful runs", async () => {
+      const Module = require("node:module"), load = Module._load;
+      const scheduler = require("../lib/integrations/scheduler.ts");
+      const token = "synthetic-cron-delivery-worker-secret-for-test";
+      delete process.env.CRON_SECRET;
+      assert.equal((await scheduler.schedulerStatus()).health, "unconfigured");
+      process.env.CRON_SECRET = token;
+      assert.equal((await scheduler.schedulerStatus()).cadence, "unknown");
+      await writeRecord("meta", "integration-worker-auth", "system", {
+        enabled: true, cadence: "minute", tokenHash: require("node:crypto").createHash("sha256").update(token).digest("hex"),
+      });
+      const now = Date.now, original = s.dispatch;
+      let clock = now();
+      try {
+        Date.now = () => clock;
+        Module._load = function(request, parent, main) {
+          return load.call(this, request.startsWith("@/") ? path.resolve(__dirname, "..", request.slice(2)) : request, parent, main);
+        };
+        const { GET } = require("../app/api/integrations/dispatch/route.ts");
+        const run = value => GET(new Request("http://localhost", { headers: { authorization: "Bearer " + value } }));
+        assert.equal((await run("invalid")).status, 401);
+        process.env.VERCEL = "1";
+        process.env.VERCEL_ENV = "preview";
+        assert.equal((await (await run(token)).json()).disabled, true);
+        delete process.env.VERCEL;
+        assert.equal(await readRecord("meta", "integration-worker-heartbeat"), null);
+        assert.equal((await scheduler.schedulerStatus()).health, "unverified");
+        s.dispatch = async () => ({ processed: 0, disabled: false });
+        assert.equal((await run(token)).status, 200);
+        const status = await scheduler.schedulerStatus();
+        assert.equal(status.health, "recent");
+        assert.equal(status.lastSuccessAt, clock);
+        assert.equal((await scheduler.schedulerStatus(clock + 301000)).health, "overdue");
+        clock += 1000;
+        s.dispatch = async () => { throw Error("simulated worker failure"); };
+        assert.equal((await run(token)).status, 503);
+        const failed = await scheduler.schedulerStatus();
+        assert.equal(failed.health, "failed");
+        assert.equal(failed.lastSuccessAt, status.lastSuccessAt);
+        clock += 1000;
+        await scheduler.recordWorkerRun("startedAt");
+        assert.equal((await scheduler.schedulerStatus(clock + 121000)).health, "interrupted");
+        assert.deepEqual(Object.keys((await readRecord("meta", "integration-worker-heartbeat")).payload).sort(), ["failedAt", "startedAt", "succeededAt"]);
+      } finally {
+        Module._load = load;
+        s.dispatch = original;
+        Date.now = now;
+        delete process.env.CRON_SECRET;
+        delete process.env.VERCEL;
+      }
     });
     console.log(JSON.stringify({ passed: checks.length, checks }, null, 2));
   } finally {

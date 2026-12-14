@@ -1,3 +1,4 @@
+import { currentUser } from "@/lib/auth";
 import { rateLimit } from "@/lib/rate-limit";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -5,13 +6,13 @@ import { randomUUID } from "node:crypto";
 import {
   apiError,
   checkOrigin,
-  currentUser,
   HttpError,
   signToken,
 } from "@/lib/auth";
 import { getAttempt } from "@/lib/attempts";
 import {
   cloudEnabled,
+  ConflictError,
   dataDirectory,
   supabaseFetch,
   writeRecord,
@@ -58,8 +59,8 @@ export async function POST(req: Request) {
         415,
         "This file type is not supported. Use an image, PDF, document, or audio file.",
       );
-    const user = await currentUser(),
-      attempt = data.get("token") ? await getAttempt(data.get("token")) : null;
+    const attempt = data.get("token") ? await getAttempt(data.get("token")) : null,
+      user = attempt ? null : await currentUser();
     if (!user && !attempt)
       throw new HttpError(401, "Sign in or start a quiz before uploading.");
     if (attempt?.payload.completed)
@@ -95,17 +96,26 @@ export async function POST(req: Request) {
       });
     }
     await writeRecord("uploads", id, owner, metadata, 0);
-    if (attempt)
-      await writeRecord(
-        "attempts",
-        attempt.id,
-        owner,
-        {
-          ...attempt.payload,
-          uploadCount: (attempt.payload.uploadCount || 0) + 1,
-        },
-        attempt.version,
-      );
+    if (attempt) {
+      // Other uploads and question-view events can advance the attempt while
+      // the file is in storage. Retry only the counter, never the file write.
+      let current = attempt;
+      for (let retry = 0; ; retry++) {
+        const count = current.payload.uploadCount || 0;
+        if (current.payload.completed)
+          throw new HttpError(409, "This quiz has already been submitted.");
+        if (count >= 25)
+          throw new HttpError(429, "This response has reached its upload limit.");
+        try {
+          await writeRecord("attempts", current.id, owner,
+            { ...current.payload, uploadCount: count + 1 }, current.version);
+          break;
+        } catch (error) {
+          if (!(error instanceof ConflictError) || retry >= 4) throw error;
+          current = await getAttempt(data.get("token"));
+        }
+      }
+    }
     const link = publicImage
       ? `/api/media/${id}`
       : `/api/media/${id}?token=${signToken({ uploadId: id, exp: Date.now() + 86400000 })}`;

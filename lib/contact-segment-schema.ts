@@ -34,10 +34,10 @@ function exactHistoricalKey(value: string, category: boolean) {
   try {
     const parts: unknown = JSON.parse(value);
     return Array.isArray(parts) && parts.length === (category ? 2 : 3) && parts.every(part => typeof part === "string") &&
-      JSON.stringify(parts) === value && (category || ["knowledge", "scorecard", "segmentation", "product_finder"].includes(parts[0]));
+      JSON.stringify(parts) === value && (category || ["knowledge", "scorecard", "segmentation", "product_finder", "personality", "diagnostic", "qualification"].includes(parts[0]));
   } catch { return false; }
 }
-export function parseContactSegmentFilters(value: unknown): ContactSegmentFilters {
+export function parseDirectoryFilters(value: unknown): ContactSegmentFilters {
   const parsed = filtersSchema.safeParse(value);
   if (!parsed.success) return invalid("Choose supported saved filters. Contact search and extra fields cannot be saved.");
   const filters = parsed.data, current = { query: "", ...filters };
@@ -48,6 +48,10 @@ export function parseContactSegmentFilters(value: unknown): ContactSegmentFilter
   if (Boolean(filters.answerVersion) !== Boolean(filters.answerOption) || filters.answerVersion && (!answerVersionId(filters.answerVersion) || !answerOptionId(filters.answerOption))) return invalid("Choose a saved question and answer together before saving filters.");
   try { parseAnalyticsQuery(new URLSearchParams({ source: filters.source, campaign: filters.campaign })); }
   catch { return invalid("Choose a valid recorded source and campaign."); }
+  return filters;
+}
+export function parseContactSegmentFilters(value: unknown): ContactSegmentFilters {
+  const filters = parseDirectoryFilters(value);
   if (!Object.keys(filters).some(key => filters[key as keyof ContactSegmentFilters] !== emptyContactFilters[key as keyof ContactSegmentFilters])) return invalid("Choose at least one filter before saving it.");
   return filters;
 }

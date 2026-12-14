@@ -1,6 +1,7 @@
 import type { Attempt } from "./attempts";
 import type { QuizSubmissionResult } from "./schema";
-import { listRecords, readRecord } from "./records";
+import { formRecords } from "./form-records";
+import { readRecord } from "./records";
 import { projectContactContext, type ContactContexts } from "./contact-context";
 import { createContactAnswerCollector } from "./contact-answer-cohort-server";
 import type { ContactAnswerPair } from "./contact-answer-cohort";
@@ -8,7 +9,7 @@ import type { ContactAnswerPair } from "./contact-answer-cohort";
 /** The route checks quiz ownership first. A retained submission is the only source
  * of a contact; matching emails and cached attempt results never recreate one. */
 export async function loadContactDirectory(formId: string, owner: string, now = Date.now(), answerPair: ContactAnswerPair | null = null) {
-  const records = (await listRecords<QuizSubmissionResult>("submissions", owner))
+  const records = (await formRecords<QuizSubmissionResult>("submissions", owner, formId, true))
     .filter(row => row.owner_id === owner && row.payload.formId === formId && row.payload.contact)
     .sort((a, b) => b.payload.submittedAt.localeCompare(a.payload.submittedAt) || a.id.localeCompare(b.id));
   // Canonical record IDs prevent a malformed legacy payload ID targeting another response.

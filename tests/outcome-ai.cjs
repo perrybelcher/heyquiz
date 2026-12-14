@@ -1,7 +1,14 @@
 const assert=require('node:assert/strict');
 const {brief,fixture}=require('./marketing-brief.cjs');
 const {compileMarketingDraft,createMarketingStarter,marketingDraftSchema}=require('../lib/marketing-brief.ts');
+// The Next.js server-only marker is resolved by the bundler in the app.
+const Module = require('node:module'), originalLoad = Module._load;
+Module._load = function (name, ...args) {
+  if (name === 'server-only') return {};
+  return originalLoad.call(this, name, ...args);
+};
 const {generateMarketingQuiz}=require('../lib/marketing-agent.ts');
+Module._load = originalLoad;
 const {generateQuizWithAgent}=require('../lib/agent-generator.ts');
 const {evaluateMarketing}=require('../lib/marketing.ts');
 const {gradeQuizSubmission}=require('../lib/scoring.ts');

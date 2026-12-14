@@ -5,8 +5,8 @@ require.extensions['.ts']=(m,f)=>m._compile(ts.transpileModule(fs.readFileSync(f
 const originalResolve=Module._resolveFilename;Module._resolveFilename=function(name,...rest){return originalResolve.call(this,name.startsWith('@/')?path.resolve(__dirname,'..',name.slice(2)):name,...rest)};
 const {FormSchema}=require('../lib/schema.ts');
 class Store {constructor(){this.rows=new Map()}get length(){return this.rows.size}key(i){return [...this.rows.keys()][i]??null}getItem(k){return this.rows.get(k)??null}setItem(k,v){this.rows.set(k,v)}removeItem(k){this.rows.delete(k)}}
-function harness({guest=false,accountKey='account-a',initial,fetcher,session=()=>({state:'authenticated',accountKey:'account-a',expiresAt:Date.now()+100000})}) {
- const slots=[],timers=new Map(),sessionStorage=new Store(),localStorage=new Store(),window=new EventTarget(),document=new EventTarget(),navigations=[],draftGuards=new Set();
+function harness({guest=false,accountKey='account-a',initial,fetcher,sessionStorage=new Store(),localStorage=new Store(),session=()=>({state:'authenticated',accountKey:'account-a',expiresAt:Date.now()+100000})}) {
+ const slots=[],timers=new Map(),window=new EventTarget(),document=new EventTarget(),navigations=[],draftGuards=new Set();
  document.visibilityState='visible';window.history={replaceState:()=>{}};window.location={assign:url=>navigations.push(url)};
  let index=0,scheduled=false,disposed=false,form=initial,result,sequence=0,effects=[];
  const same=(a,b)=>a&&b&&a.length===b.length&&a.every((item,i)=>Object.is(item,b[i]));
@@ -29,6 +29,60 @@ const fixture=(title='Pending',revision=0)=>FormSchema.parse({id:'reliability',t
  posts=0;app=harness({guest:true,initial:draft,fetcher:async(_url,init)=>{if(init?.method==='POST'){posts++;return new Response('unreadable',{status:201})}return Response.json({error:'not found'},{status:404})}});await app.settle();await app.value.saveNow(draft);await app.settle();await app.value.saveNow(draft);await app.settle();assert.equal(posts,1);assert.match(app.value.error,/verify/);app.dispose();groups++;
  // A lost PUT response is reconciled from actual server data without another PUT.
  const server=fixture('Original',4),changed={...server,title:'Latest'};let puts=0;let stored=server;app=harness({initial:server,fetcher:async(_url,init)=>{if(init?.method==='PUT'){puts++;stored={...changed,revision:5};throw Error('response lost')}return Response.json(stored)}});await app.settle();app.edit(changed);await app.settle();assert.equal(await app.value.saveNow(changed),true);await app.settle();assert.equal(puts,1);assert.equal(app.value.status,'saved');assert.equal([...app.localStorage.rows.keys()].filter(key=>key.startsWith('pippi-draft:')).length,0);app.dispose();groups++;
+ // Reverting within the debounce window must survive a full editor remount.
+ const stores={localStorage:new Store(),sessionStorage:new Store()};
+ const cleanEditor=()=>harness({...stores,initial:server,fetcher:async()=>{puts++;throw Error('Clean drafts should not save')}});
+ puts=0;app=cleanEditor();await app.settle();
+ assert.equal(app.value.savedRevisionFor(server),4);
+ assert.equal(app.value.savedRevisionFor(changed),null);
+ app.edit(changed);await app.settle();
+ for(const store of Object.values(stores))assert.equal(store.length,1);
+ app.edit({...server});await app.settle();
+ for(const store of Object.values(stores))assert.equal(store.length,0);
+ assert.equal(app.timers.size,0);app.dispose();
+ app=cleanEditor();await app.settle();
+ assert.equal(app.value.status,'saved');assert.equal(app.value.recovery,null);
+ assert.equal(app.timers.size,0);assert.equal(puts,0);app.dispose();groups++;
+ // A different tab's backup must survive cleanup, even for identical edits.
+ app=cleanEditor();const other=cleanEditor();await app.settle();
+ other.edit(changed);await other.settle();
+ const foreignRows=[...stores.localStorage.rows];assert.equal(foreignRows.length,1);
+ app.edit(changed);await app.settle();assert.equal(stores.localStorage.length,2);
+ app.edit(server);await app.settle();
+ assert.deepEqual([...stores.localStorage.rows],foreignRows);
+ assert.deepEqual([...stores.sessionStorage.rows],foreignRows);
+ app.dispose();other.dispose();groups++;
+ // A save can drain a newer edit. Only that acknowledged content may publish.
+ let release;const writing=new Promise(resolve=>{release=resolve});puts=0;
+ app=harness({initial:server,fetcher:async(_url,init)=>{
+   const snapshot=JSON.parse(init.body);puts++;
+   if(puts===1)await writing;
+   return Response.json({...snapshot,revision:snapshot.revision+1});
+ }});
+ await app.settle();app.edit(changed);await app.settle();
+ const saving=app.value.saveNow(changed);await app.settle();
+ const newer={...changed,title:'Newer'};
+ app.edit(newer);await app.settle();release();
+ assert.equal(await saving,true);await app.settle();assert.equal(puts,2);
+ assert.equal(app.value.savedRevisionFor(changed),null);
+ assert.equal(app.value.savedRevisionFor(newer),6);app.dispose();groups++;
+ // Undo after a PUT starts must replace the interim copy until the undo saves.
+ const pendingWrite=new Promise(resolve=>{release=resolve});puts=0;
+ app=harness({initial:server,fetcher:async(_url,init)=>{
+   const snapshot=JSON.parse(init.body);puts++;
+   if(puts===1)await pendingWrite;
+   return Response.json({...snapshot,revision:snapshot.revision+1});
+ }});
+ await app.settle();app.edit(changed);await app.settle();
+ const pendingSave=app.value.saveNow(changed);await app.settle();
+ app.edit(server);await app.settle();
+ for(const store of [app.sessionStorage,app.localStorage]) {
+   assert.equal(store.length,1);
+   assert.equal(JSON.parse(store.getItem(store.key(0))).form.title,server.title);
+ }
+ release();assert.equal(await pendingSave,true);await app.settle();
+ assert.equal(puts,2);assert.equal(app.value.savedRevisionFor(server),6);
+ assert.equal(app.localStorage.length,0);assert.equal(app.sessionStorage.length,0);app.dispose();groups++;
  // Expiry pauses mutations; wrong-account sign-in cannot write the draft.
  let identity={state:'authenticated',accountKey:'account-a',expiresAt:Date.now()+100000};puts=0;app=harness({initial:server,session:()=>identity,fetcher:async(_url,init)=>{if(init?.method==='PUT'){puts++;return Response.json({...changed,revision:5})}return Response.json(server)}});await app.settle();app.edit(changed);await app.settle();identity={state:'reauth_required'};app.window.dispatchEvent(new Event('focus'));await app.settle();assert.equal(app.value.authRequired,true);assert.equal(app.value.canEdit(),false);identity={state:'authenticated',accountKey:'account-b',expiresAt:Date.now()+100000};await app.value.afterSignIn();await app.settle();assert.equal(app.value.accountMismatch,true);assert.equal(puts,0);identity={state:'authenticated',accountKey:'account-a',expiresAt:Date.now()+100000};await app.value.afterSignIn();await app.settle();assert.equal(app.value.authRequired,false);assert.equal(puts,1);app.dispose();groups++;
  // Expiry of a clean editor must not invent an unsynced device draft.

@@ -1,6 +1,7 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import QuizRemovalDialog from "./QuizRemovalDialog";
 import WorkspaceWelcome from "./WorkspaceWelcome";
 import CreationPaths from "./CreationPaths";
 import { nanoid } from "nanoid";
@@ -9,7 +10,7 @@ import {
   ArrowUpRight,
   MoreHorizontal,
   Copy,
-  Trash2,
+  Archive,
   Sparkles,
   Layers,
   FileText,
@@ -25,14 +26,19 @@ import type { MarketingConfig } from "@/lib/marketing";
 import WorkspaceHeader from "./WorkspaceHeader";
 import { useInterfaceVersion } from "./v2/InterfaceContext";
 export default function Dashboard({
-  initialForms,
+  initialForms, showArchive = false,
 }: {
+  showArchive?: boolean;
   initialForms: FormSchemaType[];
 }) {
   const v2 = useInterfaceVersion() === "v2";
-  const [forms, setForms] = useState(initialForms),
-    [query, setQuery] = useState(""),
-    [filter, setFilter] = useState("all"),
+  const [library, setForms] = useState(initialForms);
+  const [removing, setRemoving] = useState<FormSchemaType | null>(null);
+  const [notice, setNotice] = useState("");
+  const forms = library.filter(f => !f.archivedAt);
+  const archived = library.filter(f => f.archivedAt);
+  const [query, setQuery] = useState(""),
+    [filter, setFilter] = useState(showArchive ? "archived" : "all"),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [agent, setAgent] = useState(false),
@@ -66,9 +72,9 @@ export default function Dashboard({
     document.addEventListener("keydown", escape);
     return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
   }, [menu]);
-  const filtered = forms.filter(
+  const filtered = (filter === "archived" ? archived : forms).filter(
     (f) =>
-      (filter === "all" || f.mode === filter) &&
+      (filter === "archived" || filter === "all" || f.mode === filter) &&
       `${f.title} ${f.description || ""}`
         .toLowerCase()
         .includes(query.toLowerCase()),
@@ -102,16 +108,19 @@ export default function Dashboard({
       setBusy(false);
     }
   }
-  async function remove(id: string) {
-    if (!window.confirm("Delete this quiz and its published link?")) return;
+  async function restore(form: FormSchemaType) {
+    setBusy(true);
+    setError("");
     try {
-      const res = await fetch(`/api/forms/${id}`, { method: "DELETE" });
-      if (!res.ok) throw new Error((await res.json()).error);
-      setForms((prev) => prev.filter((f) => f.id !== id));
-      setMenu(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not delete quiz.");
-    }
+      const res = await fetch("/api/forms/" + form.id, { method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "restore", revision: form.revision }) });
+      const restored = await res.json();
+      if (!res.ok || restored.id !== form.id || restored.archivedAt) throw new Error(restored.error || "Refresh to check this quiz.");
+      setForms(all => all.map(item => item.id === form.id ? restored : item));
+      setFilter("all");
+      setNotice("Restored as a draft. Publish it when you’re ready to reopen the link.");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Refresh to check this quiz."); }
+    finally { setBusy(false); }
   }
   async function generate() {
     setBusy(true);
@@ -172,6 +181,7 @@ export default function Dashboard({
               ["quiz", "Quizzes"],
               ["survey", "Surveys"],
               ["form", "Forms"],
+              ["archived", `Archived (${archived.length})`],
             ].map(([id, name]) => (
               <button
                 key={id}
@@ -197,7 +207,24 @@ export default function Dashboard({
             />
           </label>
         </div>
-        {filtered.length && v2 ? <div className="v2-quiz-list" aria-label="Your quizzes">
+        {notice && <p role="status" className="mb-4 text-sm">{notice}</p>}
+        {removing && <QuizRemovalDialog form={removing} onCancel={() => {setRemoving(null); setMenu(null);}} onComplete={saved => {
+          setForms(all => saved ? all.map(item => item.id === saved.id ? saved : item) : all.filter(item => item.id !== removing.id));
+          setNotice(saved ? "Quiz archived. Find it under Archived to restore it or view its responses." : "Quiz and response data deleted.");
+          setRemoving(null); setMenu(null); setError("");
+        }}/>}
+        {filter === "archived" ? <section aria-label="Archived quizzes" className="space-y-3">
+          {!filtered.length && <p className="py-8 text-center text-slate-600">{query ? "No matching archived quizzes." : "No archived quizzes."}</p>}
+          {filtered.map(form => <article key={form.id} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-stone-200 bg-white p-5">
+            <div className="min-w-0"><h2 className="font-semibold [overflow-wrap:anywhere]">{form.title}</h2>
+              <p className="text-sm text-slate-600">{form.deletionStartedAt ? "Deletion interrupted. Resume to finish." : "Archived · Public link closed"}</p></div>
+            <div className="flex flex-wrap items-center gap-4 text-sm">
+              {!form.deletionStartedAt && <><Link className="underline" href={"/reports/" + form.id}>View responses</Link>
+              <button disabled={busy} onClick={() => void restore(form)} className="hq-secondary">Restore draft</button></>}
+              <button disabled={busy} className="text-rose-700" onClick={() => setRemoving(form)}>{form.deletionStartedAt ? "Resume deletion" : "Delete permanently"}</button>
+            </div>
+          </article>)}
+        </section> : filtered.length && v2 ? <div className="v2-quiz-list" aria-label="Your quizzes">
           <div className="v2-quiz-list-head" aria-hidden="true"><span>Quiz</span><span>Status</span><span>Questions</span><span className="v2-quiz-updated">Last updated</span><span>Preview</span><span /></div>
           {filtered.map(form => <article key={form.id} className="v2-quiz-row">
             <Link className="v2-quiz-title" href={`/editor/${form.id}`}><span className="v2-quiz-icon">{form.mode === "quiz" ? <Layers size={18} aria-hidden="true" /> : <FileText size={18} aria-hidden="true" />}</span><div><h2>{form.title}</h2><p>{form.description || "Ready for your next question."}</p></div></Link>
@@ -206,7 +233,7 @@ export default function Dashboard({
             <span className="v2-quiz-meta v2-quiz-updated">{form.updatedAt && Number.isFinite(Date.parse(form.updatedAt)) ? new Date(form.updatedAt).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }) : "Not yet saved"}</span>
             <Link className="v2-quiz-link" href={`/play/${form.id}${form.publishedAt ? "" : "?preview=1"}`} target="_blank" rel="noopener noreferrer">{form.publishedAt ? "View live" : "Preview"}<ArrowUpRight size={13} aria-hidden="true" /></Link>
             <button type="button" className="hq-icon" data-quiz-menu aria-label={`Actions for ${form.title}`} aria-expanded={menu === form.id} onClick={event => { menuTrigger.current = event.currentTarget; setMenu(menu === form.id ? null : form.id); }}><MoreHorizontal size={18} aria-hidden="true" /></button>
-            {menu === form.id && <div data-quiz-menu className="v2-quiz-menu"><button type="button" disabled={busy} onClick={() => void create(form)}><Copy size={15} aria-hidden="true" />Duplicate</button><button type="button" className="text-rose-700" onClick={() => void remove(form.id)}><Trash2 size={15} aria-hidden="true" />Delete quiz</button></div>}
+            {menu === form.id && <div data-quiz-menu className="v2-quiz-menu"><button type="button" disabled={busy} onClick={() => void create(form)}><Copy size={15} aria-hidden="true" />Duplicate</button><button type="button" disabled={busy} onClick={() => setRemoving(form)}><Archive size={15} aria-hidden="true" />Archive quiz</button></div>}
           </article>)}
         </div> : filtered.length ? (
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -250,10 +277,10 @@ export default function Dashboard({
                         <Copy size={15} /> Duplicate
                       </button>
                       <button
-                        className="w-full flex gap-2 text-sm text-rose-600 p-2 hover:bg-rose-50"
-                        onClick={() => void remove(f.id)}
+                        disabled={busy} className="w-full flex gap-2 text-sm p-2 hover:bg-slate-50"
+                        onClick={() => setRemoving(f)}
                       >
-                        <Trash2 size={15} /> Delete quiz
+                        <Archive size={15} /> Archive quiz
                       </button>
                     </div>
                   )}

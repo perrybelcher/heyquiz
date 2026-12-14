@@ -2,6 +2,7 @@
 import { Download, Loader2, Printer } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ResultReport } from "@/lib/result-reports";
+import { displayPoints } from "@/lib/submission-reporting";
 import { quizThemeStyle } from "@/lib/theme-style";
 import { buildResultPdfModel } from "@/lib/result-pdf-model";
 import ReportDesignPreview from "./ReportDesignPreview";
@@ -75,7 +76,7 @@ export default function ResultReportView({ report, token }: {
         </header>
         {report.result.marketing ? <MarketingResultCard result={report.result.marketing}/> : <div className="space-y-5">
           <h1 className="text-3xl font-semibold">{report.heading}</h1><p className="whitespace-pre-line">{report.message}</p>
-          {report.result.totalPointsPossible > 0 && <div><p className="text-3xl font-semibold">{report.result.percentageScore}%</p><p className="text-sm mt-2">{report.result.totalPointsEarned} of {report.result.totalPointsPossible} points</p></div>}
+          {report.result.totalPointsPossible > 0 && <div><p className="text-3xl font-semibold">{report.result.percentageScore}%</p><p className="text-sm mt-2">{displayPoints(report.result.totalPointsEarned)} of {report.result.totalPointsPossible} points</p></div>}
           {report.cta && <a href={report.cta.url} className="hq-primary" rel="noreferrer">{report.cta.label} →</a>}
         </div>}
       </article>}

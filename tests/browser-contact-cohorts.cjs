@@ -31,7 +31,7 @@ function csvRows(csv) { const rows = []; let row = [], cell = '', quoted = false
     const endpoint = base + `/api/forms/${formId}/contacts`;
     const initial = await (await owner.request.get(endpoint)).json(); assert.equal(initial.contacts.length, 38);
     assert.equal(initial.contextByResponse[rows[36].id].history, 'unavailable'); assert.equal(initial.contextByResponse[rows[37].id].history, 'unavailable');
-    await page.goto(base + '/editor/' + formId); await page.getByRole('button', { name: 'Contacts', exact: true }).click();
+    await page.goto(base + '/editor/' + formId + '?section=contacts');
     const directory = page.getByRole('region', { name: 'Contact directory', exact: true });
     await directory.getByRole('heading', { name: 'Contacts (38)', exact: true }).waitFor();
     await directory.getByRole('button', { name: 'More filters', exact: true }).focus(); await page.keyboard.press('Enter');
@@ -41,7 +41,7 @@ function csvRows(csv) { const rows = []; let row = [], cell = '', quoted = false
     await directory.getByLabel('Filter saved category', { exact: true }).selectOption(categoryKey);
     await directory.getByLabel('Minimum category percent', { exact: true }).fill('50'); await directory.getByLabel('Maximum category percent', { exact: true }).fill('50');
     await directory.getByRole('heading', { name: 'Contacts (30)', exact: true }).waitFor(); assert.equal(await directory.locator('[data-contact-row]').count(), 25);
-    await directory.getByRole('button', { name: 'Next', exact: true }).click(); assert.equal(await directory.locator('[data-contact-row]').count(), 5);
+    await directory.getByRole('button', { name: 'Next', exact: true }).click(); await directory.getByText('Page 2 of 2 · 25 per page',{exact:true}).waitFor(); assert.equal(await directory.locator('[data-contact-row]').count(), 5);
     const downloading = page.waitForEvent('download'); await directory.getByRole('button', { name: 'Export CSV', exact: true }).click();
     const download = await downloading, csvPath = path.join(artifacts, 'matching.csv'); await download.saveAs(csvPath);
     const csv = csvRows(fs.readFileSync(csvPath, 'utf8').replace(/^\uFEFF/, '')), columns = csv[0]; assert.equal(csv.length, 31);
@@ -70,17 +70,17 @@ function csvRows(csv) { const rows = []; let row = [], cell = '', quoted = false
     await directory.getByRole('button', { name: 'Clear filters', exact: true }).click();
     await directory.locator('#contact-more-filters').screenshot({ path: path.join(artifacts, 'filters-mobile.png') });
     // A malformed success is a retryable failure, never a complete-looking unknown cohort.
-    await page.route(endpoint, route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ contacts: initial.contacts }) }));
+    await page.route(base + '/api/report-pages', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ rows: initial.contacts.slice(0,25), total: 38, matching: 38 }) }));
     await directory.getByRole('button', { name: 'Refresh', exact: true }).click(); await directory.getByText('The contact history could not be read. Please refresh.', { exact: true }).waitFor();
-    assert.ok(await directory.getByRole('button', { name: 'Export CSV', exact: true }).isDisabled()); await page.unroute(endpoint);
+    assert.ok(await directory.getByRole('button', { name: 'Export CSV', exact: true }).isDisabled()); await page.unroute(base + '/api/report-pages');
     await directory.getByRole('button', { name: 'Try loading again', exact: true }).click(); await directory.getByRole('heading', { name: 'Contacts (38)', exact: true }).waitFor();
     await page.waitForFunction(() => ![...document.querySelectorAll('button')].find(button => button.textContent === 'Export CSV')?.disabled);
     // An aborted old Contacts mount must not replace a newly loaded directory.
     let held, releaseSeen; const intercepted = new Promise(resolve => releaseSeen = resolve);
-    await page.route(endpoint, async route => { held = route; releaseSeen(); });
+    await page.route(base + '/api/report-pages', async route => { held = route; releaseSeen(); });
     await directory.getByRole('button', { name: 'Refresh', exact: true }).click(); await intercepted;
     await page.setViewportSize({ width: 1440, height: 1000 }); await page.getByRole('button', { name: 'Results', exact: true }).click();
-    await page.unroute(endpoint); await page.getByRole('button', { name: 'Contacts', exact: true }).click();
+    await page.unroute(base + '/api/report-pages'); await page.getByRole('button', { name: 'Contacts', exact: true }).click();
     await directory.getByRole('heading', { name: 'Contacts (38)', exact: true }).waitFor();
     await held.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ contacts: [], contextByResponse: {} }) }).catch(() => {});
     assert.ok(await directory.getByRole('heading', { name: 'Contacts (38)', exact: true }).isVisible());

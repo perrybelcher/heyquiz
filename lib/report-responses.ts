@@ -61,10 +61,11 @@ export function responsesCsv(rows: QuizSubmissionResult[]) {
   const headers = ["Submission ID", "Submitted at (UTC)", "Name", "Email", "Phone", "Marketing consent", "Score %", "Points earned", "Total possible", "Status", "Result", "Category scores", "Quiz type", "Outcome ID", ...questions.map(question => question.title === undefined ? `Answer [${question.id}] (saved wording unavailable)` : `${question.title} [${question.id}]`)];
   const records = rows.map(row => {
     const score = reportScore(row);
+    const graded = score !== null && !row.marketing;
     return [row.id, Number.isFinite(Date.parse(row.submittedAt)) ? new Date(row.submittedAt).toISOString() : row.submittedAt, row.contact?.name || row.respondentName, row.contact?.email, row.contact?.phone,
       row.contact ? row.contact.marketingConsent === true ? "Opted in" : "Not opted in" : "",
-      score ?? "", score === null ? "" : row.totalPointsEarned, score === null ? "" : row.totalPointsPossible,
-      score === null ? "Recorded" : row.passed ? "Passed" : "Needs Review", reportOutcome(row),
+      score ?? "", graded ? row.totalPointsEarned : "", graded ? row.totalPointsPossible : "",
+      !graded ? "Recorded" : row.passed ? "Passed" : "Needs Review", reportOutcome(row),
       row.marketing?.categories?.map(category => `${category.title}: ${category.score === null ? "Not enough information" : `${category.score}%`}`).join("; "),
       row.quizType || row.marketing?.quizType || "", row.marketing?.outcomeId || "",
       ...questions.map(question => question.title === undefined
@@ -72,4 +73,21 @@ export function responsesCsv(rows: QuizSubmissionResult[]) {
         : (row.grading || []).find(answer => answer.questionId === question.id && answer.questionTitle === question.title)?.userAnswer)];
   });
   return [headers, ...records].map(record => record.map(cell).join(",")).join("\r\n");
+}
+
+/** Editor exports keep the existing quiz-column format and exclude contact fields. */
+export function editorResponsesCsv(rows: QuizSubmissionResult[], questions: { id: string; title: string }[]) {
+  const headers = ["Submission ID", "Date & Time", "Score %", "Points Earned", "Total Possible", "Passed",
+    "Outcome Tier", "Marketing Result", "Category Scores", ...questions.map((q, index) => `Q${index + 1}: ${q.title}`)];
+  const lines = rows.map(row => {
+    const score = reportScore(row);
+    const graded = score !== null && !row.marketing;
+    const answers = new Map((row.grading || []).map(answer => [answer.questionId, answer.userAnswer]));
+    const cells = [row.id, row.submittedAt, score, graded ? row.totalPointsEarned : null, graded ? row.totalPointsPossible : null,
+      !graded ? "Recorded" : row.passed ? "Passed" : "Needs Review", reportOutcome(row), row.marketing?.title,
+      row.marketing?.categories?.map(c => `${c.title}: ${c.score === null ? "Not enough information" : c.score + "%"}`).join("; "),
+      ...questions.map(q => answers.get(q.id) ?? row.answers?.[q.id])];
+    return cells.map((value, index) => index >= 2 && index <= 4 ? String(value ?? "") : cell(value)).join(",");
+  });
+  return [headers.map(cell).join(","), ...lines].join("\r\n");
 }

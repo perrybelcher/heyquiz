@@ -62,7 +62,7 @@ export async function POST(
           throw error;
       }
     }
-    scheduleDeliveries(row.owner_id, id);
+    scheduleDeliveries(row.owner_id, id, row.id);
     return Response.json({ success: true });
   } catch (error) {
     return apiError(error);

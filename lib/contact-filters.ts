@@ -76,7 +76,7 @@ export function contactCategoryOptions(rows: QuizSubmissionResult[]) {
 }
 
 /** Local calendar dates match the device-timezone dates shown in the contact list, including DST. */
-function dayBoundary(value: string, nextDay = false) {
+export function dayBoundary(value: string, nextDay = false) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
   const [year, month, day] = value.split("-").map(Number);
   const date = new Date(0);
@@ -101,14 +101,14 @@ export function contactFilterError(filters: ContactFilters): string {
   if (["unscored", "missing"].includes(filters.categoryScore) && (filters.categoryMin || filters.categoryMax)) return "Clear the category score range when looking for missing scores or categories.";
   return "";
 }
-export function filterContacts(rows: QuizSubmissionResult[], filters: ContactFilters, contexts: ContactContexts = {}, answerCohort?: ContactAnswerCohort | null) {
+export function filterContacts(rows: QuizSubmissionResult[], filters: ContactFilters, contexts: ContactContexts = {}, answerCohort?: ContactAnswerCohort | null, bounds?: { fromMs?: number; untilMs?: number }) {
   if (contactFilterError(filters)) return [];
   const answerPair = filters.answerVersion && filters.answerOption ? { version: filters.answerVersion, option: filters.answerOption } : null;
   if (answerPair && !sameAnswerPair(answerPair, answerCohort?.selection)) return [];
   const answerMatches = answerPair ? new Set(answerCohort?.matchingIds) : null;
   const query = filters.query.trim().toLocaleLowerCase();
-  const from = filters.from ? dayBoundary(filters.from) : -Infinity;
-  const to = filters.to ? dayBoundary(filters.to, true) : Infinity;
+  const from = filters.from ? bounds?.fromMs ?? dayBoundary(filters.from) : -Infinity;
+  const to = filters.to ? bounds?.untilMs ?? dayBoundary(filters.to, true) : Infinity;
   return rows.filter(row => {
     if (!row.contact || answerMatches && (!row.id || !answerMatches.has(row.id))) return false;
     const search = [row.contact.name, row.contact.email, row.contact.phone, row.marketing?.title, row.matchedTier?.title].filter(Boolean).join(" ").toLocaleLowerCase();

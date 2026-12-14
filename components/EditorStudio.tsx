@@ -6,7 +6,9 @@ import FlowErrorBoundary from "./FlowErrorBoundary";
 import { reconcileFlowEdit } from "@/lib/flow-editing";
 const FlowBuilder = dynamic(() => import("./flow/FlowBuilder"), { ssr: false, loading: () => <div role="status" className="fixed inset-0 z-[90] bg-white p-8">Loading quiz flow…</div> });
 const flowBuilderEnabled = process.env.NEXT_PUBLIC_FLOW_BUILDER === "true" || process.env.NODE_ENV !== "production";
-import { reportScore, reportOutcome } from "@/lib/submission-reporting";
+import { useReportPage, downloadReport } from "@/hooks/useReportPage";
+import type { responsesPage } from "@/lib/report-pages";
+import { displayPoints, reportScore } from "@/lib/submission-reporting";
 
 import { reportInterfaceEvent } from "@/lib/interface-telemetry";
 import { useInterfaceVersion } from "./v2/InterfaceContext";
@@ -228,6 +230,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
   const [liveFingerprint, setLiveFingerprint] = useState(publishedFingerprint);
   const [isPublished, setIsPublished] = useState(initiallyPublished);
   const [publicationUncertain, setPublicationUncertain] = useState(false);
+  const [checkingPublication, setCheckingPublication] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [pausing, setPausing] = useState(false);
   const [showPausePublication, setShowPausePublication] = useState(false);
@@ -284,6 +287,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
     storageWarning,
     backedUp,
     saveNow: persistNow,
+    savedRevisionFor,
     recovery,
     recoveries,
     dismissRecovery,
@@ -312,6 +316,15 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
   const resultEmailEditor = <>{emailCopyAlternatives.length > 0 && <div role="alert" className="hq-error">Several unapplied email copies are saved on this device. Review a copy: {emailCopyAlternatives.map((draft, index) => <button className="underline ml-3" key={index} onClick={() => { if (canEdit()) setEmailCopyDraft(draft); }}>Recover copy {index + 1}</button>)}</div>}<ResultEmailCopyEditor value={form.resultEmailCopy} quizTitle={form.title} brandName={form.theme.brandName} draft={emailCopyDraft} restored={emailCopyRestored} storageWarning={emailCopyStorageWarning} onDraftChange={(value, reason) => { if (canEdit()) setEmailCopyDraft(value, reason); }} onChange={resultEmailCopy => setForm(current => ({ ...current, resultEmailCopy }))} /></>;
   const captureHeading = useRef<HTMLHeadingElement>(null);
   const [activeNavTab, updateActiveNavTab] = useState<EditorSection>(initialSection);
+  // Results & Submissions state
+  const [submissionSearch, setSubmissionSearch] = useState("");
+  const [submissionPage, setSubmissionPage] = useState(1);
+  const [exportingSubmissions, setExportingSubmissions] = useState(false);
+  const [selectedSubmission, setSelectedSubmission] = useState<QuizSubmissionResult | null>(null);
+  const submissionRequest = { view: "editor", formId: form.id, query: submissionSearch, page: submissionPage };
+  const { page: results, refresh: fetchSubmissions, pending: isLoadingSubmissions, error: submissionError, revision: resultRevision } =
+    useReportPage<Awaited<ReturnType<typeof responsesPage>> | null>(submissionRequest, null, activeNavTab === "results", false);
+  const submissionStats = results?.stats;
   useEffect(() => {
     if (["capture", "contacts", "results", "integrate"].includes(initialSection)) stopClarity();
     const restore = () => {
@@ -319,11 +332,12 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
       if (["capture", "contacts", "results", "integrate"].includes(section)) stopClarity();
       if (section === "capture" && guided) setGuidedJump(previous => ({ target: "capture", requestId: (previous?.requestId || 0) + 1, focus: true }));
       else if (section !== "edit") setEditorModeOverride(false);
+      if (section === "results") fetchSubmissions();
       updateActiveNavTab(section);
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [initialSection, guided]);
+  }, [initialSection, guided, fetchSubmissions]);
   useEffect(() => {
     if (activeNavTab !== "capture" || guided) return;
     const frame = requestAnimationFrame(() => { captureHeading.current?.focus({ preventScroll: true }); captureHeading.current?.scrollIntoView({ block: "start", behavior: "instant" }); });
@@ -332,6 +346,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
   function setActiveNavTab(tab: typeof activeNavTab) {
     // Stop synchronously, before contact records or provider settings enter the DOM.
     if (["capture", "contacts", "results", "integrate"].includes(tab)) stopClarity();
+    if (tab === "results") fetchSubmissions();
     updateActiveNavTab(tab);
     // Keep direct report links and browser Back aligned without remounting drafts.
     if (!guest && window.location.pathname.startsWith("/editor/")) {
@@ -703,77 +718,6 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
     safetyDialogTrigger.current?.focus();
   }
 
-  // Results & Submissions state
-  const [submissions, setSubmissions] = useState<QuizSubmissionResult[]>([]);
-  const [submissionStats, setSubmissionStats] = useState<{
-    total: number;
-    passedCount: number;
-    failedCount: number;
-    passRate: number;
-    averageScore: number;
-    tierDistribution: Record<string, number>;
-    starts?: number;
-    completionRate?: number;
-    funnel?: { id: string; title: string; viewed: number }[];
-  }>({
-    total: 0,
-    passedCount: 0,
-    failedCount: 0,
-    passRate: 0,
-    averageScore: 0,
-    tierDistribution: {},
-  });
-  const [isLoadingSubmissions, setIsLoadingSubmissions] = useState(false);
-  const [submissionSearch, setSubmissionSearch] = useState("");
-  const [selectedSubmission, setSelectedSubmission] =
-    useState<QuizSubmissionResult | null>(null);
-
-  const fetchSubmissions = async () => {
-    setIsLoadingSubmissions(true);
-    try {
-      const res = await fetch(`/api/forms/${form.id}/submissions`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Could not load results.");
-      setSubmissions(data.submissions || []);
-      if (data.stats) setSubmissionStats(data.stats);
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : "Could not load results.",
-      );
-    } finally {
-      setIsLoadingSubmissions(false);
-    }
-  };
-
-  useEffect(() => {
-    if (activeNavTab !== "results") return;
-    let cancelled = false;
-    fetch(`/api/forms/${form.id}/submissions`)
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error);
-        return data;
-      })
-      .then((data) => {
-        if (!cancelled) {
-          setSubmissions(data.submissions);
-          setSubmissionStats(data.stats);
-          setIsLoadingSubmissions(false);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setActionError(
-            err instanceof Error ? err.message : "Could not load results.",
-          );
-          setIsLoadingSubmissions(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeNavTab, form.id]);
-
   const handleDeleteSubmission = async (subId: string) => {
     if (!confirm("Are you sure you want to delete this submission?")) return;
     try {
@@ -787,7 +731,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
         throw new Error(
           (await response.json()).error || "Could not delete response.",
         );
-      setSubmissions((prev) => prev.filter((s) => s.id !== subId));
+      setSelectedSubmission(null);
       fetchSubmissions();
     } catch (err) {
       setActionError(
@@ -796,83 +740,13 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
     }
   };
 
-  const handleExportCSV = () => {
-    if (submissions.length === 0) return;
-
-    const qHeaders = form.questions.map(
-      (q, i) => `"Q${i + 1}: ${q.title.replace(/"/g, '""')}"`,
-    );
-    const headerRow = [
-      '"Submission ID"',
-      '"Date & Time"',
-      '"Score %"',
-      '"Points Earned"',
-      '"Total Possible"',
-      '"Passed"',
-      '"Outcome Tier"',
-      '"Marketing Result"',
-      '"Category Scores"',
-      ...qHeaders,
-    ].join(",");
-
-    const rows = submissions.map((sub) => {
-      const qValues = form.questions.map((q) => {
-        const grading = sub.grading?.find((g) => g.questionId === q.id);
-        const ans =
-          grading?.userAnswer !== undefined
-            ? grading.userAnswer
-            : sub.answers?.[q.id];
-        let displayStr = "";
-        if (ans === undefined || ans === null) displayStr = "";
-        else if (Array.isArray(ans)) displayStr = ans.join("; ");
-        else if (typeof ans === "object") displayStr = JSON.stringify(ans);
-        else displayStr = String(ans);
-        return `"${(/^[=+@\-\t\r]/.test(displayStr) ? "'" : "") + displayStr.replace(/"/g, '""')}"`;
-      });
-
-      return [
-        `"${sub.id || ""}"`,
-        `"${new Date(sub.submittedAt).toLocaleString()}"`,
-        reportScore(sub) ?? "",
-        reportScore(sub) === null ? "" : sub.totalPointsEarned,
-        reportScore(sub) === null ? "" : sub.totalPointsPossible,
-        sub.marketing
-          ? '"Recorded"'
-          : sub.passed
-            ? '"Passed"'
-            : '"Needs Review"',
-        `"${reportOutcome(sub).replace(/"/g, '""').replace(/^[=+@\-\t\r]/, "'$&")}"`,
-        `"${(sub.marketing?.title || "").replace(/"/g, '""').replace(/^[=+@\-]/, "'$&")}"`,
-        `"${(sub.marketing?.categories.map((c) => `${c.title}: ${c.score === null ? "Not enough information" : c.score + "%"}`).join("; ") || "").replace(/"/g, '""').replace(/^[=+@\-]/, "'$&")}"`,
-        ...qValues,
-      ].join(",");
-    });
-
-    const csvContent = [headerRow, ...rows].join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute(
-      "download",
-      `${form.title.toLowerCase().replace(/[^a-z0-9]/g, "-")}-submissions.csv`,
-    );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const handleExportCSV = async () => {
+    try {
+      setExportingSubmissions(true);
+      await downloadReport({ ...submissionRequest, query: "" }, `${form.title.toLowerCase().replace(/[^a-z0-9]/g, "-")}-submissions.csv`);
+    } catch { setActionError("Could not export responses. Please refresh and try again."); }
+    finally { setExportingSubmissions(false); }
   };
-
-  const filteredSubmissions = submissions.filter((sub) => {
-    if (!submissionSearch) return true;
-    const q = submissionSearch.toLowerCase();
-    const idMatch = (sub.id || "").toLowerCase().includes(q);
-    const tierMatch = reportOutcome(sub)
-      .toLowerCase()
-      .includes(q);
-    const scoreMatch = String(sub.percentageScore).includes(q);
-    const statusMatch = (sub.passed ? "passed" : "needs review").includes(q);
-    return idMatch || tierMatch || scoreMatch || statusMatch;
-  });
 
   // Keep JSON view updated
 
@@ -1437,6 +1311,36 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
     void handlePublish();
   }
   function closePublishReadiness() { setShowReadiness(false); restorePublishOpener(); }
+  // An interrupted response can follow a committed write. Only read the live
+  // snapshot here. Replaying a publish or pause could overwrite a later action.
+  async function checkPublicationStatus() {
+    setPublicationUncertain(true);
+    setCheckingPublication(true);
+    setPublicationNotice("");
+    setShareCopied(false);
+    try {
+      const response = await fetch(`/api/forms/${form.id}/publish`, {
+        method: "GET", cache: "no-store", signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (data?.formId !== form.id) return;
+      const receipt = data.publication === null ? null : parsePublicationReceipt(data.publication, form.id);
+      setLiveFingerprint(receipt?.fingerprint ?? "");
+      setIsPublished(Boolean(receipt));
+      setPublicationUncertain(false);
+      setPublicationNotice(receipt
+        ? "Status checked. Your public link is accepting new responses."
+        : "Status checked. Your public link is closed to new responses.");
+    } catch { /* Keep sharing and mutations blocked until a verified read. */ }
+    finally { setCheckingPublication(false); }
+  }
+  async function retryPublicationStatus() {
+    if (publicationPending.current) return;
+    publicationPending.current = true;
+    try { await checkPublicationStatus(); }
+    finally { publicationPending.current = false; restorePublishOpener(); }
+  }
   const handlePublish = async (confirmed = false) => {
     if (publicationPending.current || publicationUncertain) return;
     // An account is the first step for a browser-only draft. The same save also
@@ -1447,13 +1351,18 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
     setPublishing(true);
     publicationPending.current = true;
     setPublicationNotice("");
-    let receivedSuccessfulResponse = false;
+    let needsCheck = false;
     try {
       if (!(await saveNow(form, "publish"))) { setAccountPromptTrigger(publishTrigger.current); closePublishReadiness(); return; }
+      const reviewedRevision = savedRevisionFor(form);
+      if (reviewedRevision === null) throw new Error("The draft changed while saving. Review your latest edits before publishing.");
+      needsCheck = true;
       const res = await fetch(`/api/forms/${form.id}/publish`, {
         method: "POST",
+        signal: AbortSignal.timeout(25000),
+        headers: { "If-Match": `"${reviewedRevision}"` },
       });
-      receivedSuccessfulResponse = res.ok;
+      needsCheck = res.ok || res.status >= 500 || res.status === 408;
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Publishing failed.");
       if (data.success !== true || data.url !== `/play/${form.id}`) throw new Error(PUBLICATION_CONFIRMATION_ERROR);
@@ -1465,11 +1374,11 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
       setShowReadiness(false);
       setShowPublishModal(true);
     } catch (err) {
-      clarityEvent(receivedSuccessfulResponse ? "publish_unconfirmed" : "publish_failed");
+      clarityEvent(needsCheck ? "publish_unconfirmed" : "publish_failed");
       reportInterfaceEvent("publish_failed", v2 ? "v2" : "v1");
-      if (receivedSuccessfulResponse) setPublicationUncertain(true);
       closePublishReadiness();
-      setActionError(receivedSuccessfulResponse ? PUBLICATION_CONFIRMATION_ERROR : err instanceof Error ? err.message : "Publishing failed.");
+      if (needsCheck) await checkPublicationStatus();
+      else setActionError(err instanceof Error ? err.message : "Publishing failed.");
     } finally { publicationPending.current = false; setPublishing(false); }
   };
 
@@ -1490,26 +1399,36 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
   function restorePublicationFocus() {
     // Background controls remain inert until the native modal unmounts.
     requestAnimationFrame(() => {
-      if (pauseTrigger.current?.isConnected && pauseTrigger.current.getClientRects().length) pauseTrigger.current.focus();
+      if (publicationStatusNotice.current) publicationStatusNotice.current.focus();
+      else if (pauseTrigger.current?.isConnected && pauseTrigger.current.getClientRects().length) pauseTrigger.current.focus();
       else Array.from(document.querySelectorAll<HTMLButtonElement>('[data-publication-action="publish"]')).find(button => button.getClientRects().length)?.focus();
     });
   }
   async function handlePausePublication() {
-    if (publicationPending.current) return;
+    if (publicationPending.current || publicationUncertain) return;
     publicationPending.current = true;
     setPausing(true);
     setActionError("");
+    setPublicationNotice("");
+    let needsCheck = true;
     try {
-      const response = await fetch(`/api/forms/${form.id}/publish`, { method: "DELETE" });
+      const response = await fetch(`/api/forms/${form.id}/publish`, { method: "DELETE", signal: AbortSignal.timeout(25000) });
+      needsCheck = response.ok || response.status >= 500 || response.status === 408;
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Could not pause this quiz.");
+      if (body?.success !== true || body.published !== false) throw new Error(PUBLICATION_CONFIRMATION_ERROR);
       setIsPublished(false);
       setLiveFingerprint("");
       setShowPublishModal(false);
       setShowReadiness(false);
       setShareCopied(false);
       setPublicationNotice("Quiz paused. New starts are closed; existing sessions can finish. Your draft, responses, and private result links are retained.");
-    } catch (error) { setActionError(error instanceof Error ? error.message : "Could not pause this quiz."); }
+    } catch (error) {
+      if (needsCheck) {
+        setShowPausePublication(false);
+        await checkPublicationStatus();
+      } else setActionError(error instanceof Error ? error.message : "Could not pause this quiz.");
+    }
     finally {
       publicationPending.current = false;
       setPausing(false);
@@ -3678,7 +3597,10 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
         <span>Sign back in to sync your changes. {backedUp ? "Your latest edits are saved on this device." : "Keep this tab open to preserve your edits."}</span>
         <button type="button" data-account-action="save" className="font-semibold underline underline-offset-4" onClick={() => void saveNow()}>Save changes</button>
       </div>}
-      {publicationUncertain && <p ref={publicationStatusNotice} tabIndex={-1} role="status" className="bg-amber-50 px-5 py-3 text-sm text-amber-950">Publication may have completed. Keep editing and saving your draft; refresh this editor to check its live version before publishing again.</p>}
+      {publicationUncertain && <p ref={publicationStatusNotice} tabIndex={-1} role="status" className="bg-amber-50 px-5 py-3 text-sm text-amber-950">
+        {checkingPublication ? "Checking whether your public link is open…" : "We couldn’t verify whether your public link is open. You can keep editing and saving your draft."}{" "}
+        <button type="button" className="underline font-semibold disabled:opacity-50" disabled={checkingPublication} onClick={() => void retryPublicationStatus()}>Check live status</button>
+      </p>}
       {publicationNotice && <div role="status" className="bg-stone-100 px-5 py-3 text-sm flex flex-wrap items-center justify-between gap-3"><span>{publicationNotice}</span><button className="underline font-semibold" onClick={() => setPublicationNotice("")}>Dismiss notice</button></div>}
       {storageWarning && saveStatus !== "saved" && <p role="alert" className="bg-amber-50 text-amber-950 px-5 py-3 text-sm">Browser backup is unavailable. Keep this tab open until your changes show Saved to your account. <button type="button" className="underline font-semibold" onClick={exportDraft}>Export draft</button></p>}
       {authRequired && (!accountPromptDismissed || !guestDraft) && <QuizAccountPrompt hasPendingChanges={hasPendingChanges} guest={guestDraft} backedUp={backedUp} tabBackedUp={tabBackedUp} busy={saveStatus === "saving"} intent={accountPromptIntent} accountMismatch={accountMismatch} sessionError={saveError} onExportDraft={exportDraft} onExportReportDesign={reportDesignDraft ? () => exportRecovery({version:1,quizId:form.id,kind:"unapplied-report-design",draft:reportDesignDraft}, "pippi-unapplied-report-design") : undefined} onExportEmailCopy={emailCopyDraft ? () => exportRecovery({version:1,quizId:form.id,kind:"unapplied-email-copy",draft:emailCopyDraft}, "pippi-unapplied-email-copy") : undefined} onAuthenticated={afterSignIn} onClose={closeAccountPrompt} onRetry={() => void saveNow(form)} /> }
@@ -4013,7 +3935,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
 
                 <button
                   onClick={handleExportCSV}
-                  disabled={submissions.length === 0}
+                  disabled={!submissionStats?.total || isLoadingSubmissions || exportingSubmissions || Boolean(submissionError)}
                   className="px-3.5 py-2 rounded-xl bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 text-xs font-semibold flex items-center gap-1.5 shadow-xs transition disabled:opacity-40 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5 text-gray-500" />
@@ -4032,23 +3954,24 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
               </div>
             </div>
 
-            <ResultsChart formId={form.id} refreshKey={submissions} />
+            <ResultsChart formId={form.id} refreshKey={resultRevision} />
             <TrackingStudio form={form} onChange={setForm} />
             <h3 className="text-sm font-semibold text-slate-500">All-time response records</h3>
+            {submissionError && <p role="alert" className="hq-error">{submissionError} Refresh to try again.</p>}
+            {isLoadingSubmissions && <p role="status">Loading responses…</p>}
+            {results && submissionStats && <>
             {/* Metric Cards Grid */}
             {form.marketing ? (
               <div className="grid sm:grid-cols-3 gap-4">
                 {[
-                  ["Responses", submissions.length],
+                  ["Responses", submissionStats.total],
                   [
                     "Recommendations",
-                    submissions.filter((s) => s.marketing?.status === "matched")
-                      .length,
+                    submissionStats.recommendations,
                   ],
                   [
                     "Scorecards",
-                    submissions.filter((s) => s.marketing?.kind === "scorecard")
-                      .length,
+                    submissionStats.scorecards,
                   ],
                 ].map(([label, value]) => (
                   <div
@@ -4145,19 +4068,17 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
                     Outcome Tier Distribution
                   </span>
                   <span className="text-xs text-gray-400 font-mono">
-                    {submissions.length} total respondent
-                    {submissions.length === 1 ? "" : "s"}
+                    {submissionStats.total} total respondent
+                    {submissionStats.total === 1 ? "" : "s"}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {form.outcomeTiers.map((tier) => {
-                    const count = submissions.filter(
-                      (s) => s.matchedTier?.id === tier.id,
-                    ).length;
+                    const count = submissionStats.tierCounts[tier.id] || 0;
                     const pct =
-                      submissions.length > 0
-                        ? Math.round((count / submissions.length) * 100)
+                      submissionStats.total > 0
+                        ? Math.round((count / submissionStats.total) * 100)
                         : 0;
                     return (
                       <div
@@ -4202,19 +4123,23 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
                     type="text"
                     placeholder="Search by ID, score, or tier..."
                     value={submissionSearch}
-                    onChange={(e) => setSubmissionSearch(e.target.value)}
+                    onChange={(e) => { setSubmissionSearch(e.target.value); setSubmissionPage(1); }}
                     className="w-full bg-gray-50 border border-gray-200 focus:border-indigo-500 focus:bg-white rounded-xl pl-8 pr-3 py-1.5 text-xs text-gray-800 outline-none transition"
                   />
                 </div>
 
                 <div className="text-xs text-gray-400 font-mono">
-                  Showing {filteredSubmissions.length} of {submissions.length}{" "}
-                  submission{submissions.length === 1 ? "" : "s"}
+                  Showing {results.start}–{results.end} of {results.matching} matching submissions · {submissionStats.total} total
                 </div>
               </div>
 
               {/* Table or Empty State */}
-              {submissions.length === 0 ? (
+              {results.pages > 1 && <nav aria-label="Submission pages" className="flex items-center justify-between gap-3 p-4">
+                <button className="hq-secondary disabled:opacity-40" disabled={isLoadingSubmissions || results.page <= 1} onClick={() => setSubmissionPage(results.page - 1)}>Previous</button>
+                <span>Page {results.page} of {results.pages}</span>
+                <button className="hq-secondary disabled:opacity-40" disabled={isLoadingSubmissions || results.page >= results.pages} onClick={() => setSubmissionPage(results.page + 1)}>Next</button>
+              </nav>}
+              {submissionError || isLoadingSubmissions ? null : submissionStats.total > 0 && !results.matching ? <p className="p-6">No submissions match your search.</p> : submissionStats.total === 0 ? (
                 <div className="py-20 flex flex-col items-center justify-center text-center space-y-3">
                   <div className="w-12 h-12 rounded-xl bg-gray-100 text-gray-400 flex items-center justify-center">
                     <Inbox className="w-6 h-6 text-gray-400" />
@@ -4262,7 +4187,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
-                      {filteredSubmissions.map((sub, idx) => {
+                      {results.rows.map((sub, idx) => {
                         return (
                           <tr
                             key={sub.id || idx}
@@ -4270,7 +4195,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
                             className="hover:bg-gray-50/80 transition cursor-pointer group"
                           >
                             <td className="py-3.5 px-4 font-mono text-gray-400">
-                              {idx + 1}
+                              {results.start + idx}
                             </td>
                             <td className="py-3.5 px-4 font-medium text-gray-800 whitespace-nowrap">
                               {new Date(sub.submittedAt).toLocaleString(
@@ -4285,27 +4210,27 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
                             </td>
                             <td className="py-3.5 px-4 font-mono font-bold text-gray-900">
                               <span className="text-sm">
-                                {reportScore(sub) === null ? "—" : `${reportScore(sub)}%`}
+                                {reportScore(sub) === null ? "—" : `${sub.marketing?.kind === "scorecard" ? "Overall score " : ""}${reportScore(sub)}%`}
                               </span>
                               <span className="text-[10px] text-gray-400 font-normal ml-1">
-                                {!sub.marketing &&
-                                  `(${sub.totalPointsEarned}/${sub.totalPointsPossible} pts)`}
+                                {!sub.marketing && reportScore(sub) !== null &&
+                                  `(${displayPoints(sub.totalPointsEarned)}/${sub.totalPointsPossible} pts)`}
                               </span>
                             </td>
                             <td className="py-3.5 px-4">
                               <span
                                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
-                                  sub.passed
+                                  sub.marketing || reportScore(sub) === null ? "bg-slate-50 text-slate-700 border-slate-200" : sub.passed
                                     ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                                     : "bg-rose-50 text-rose-700 border-rose-200"
                                 }`}
                               >
-                                {sub.passed ? (
+                                {sub.marketing || reportScore(sub) === null ? null : sub.passed ? (
                                   <Check className="w-3 h-3 stroke-[3]" />
                                 ) : (
                                   <X className="w-3 h-3" />
                                 )}
-                                {sub.marketing
+                                {sub.marketing || reportScore(sub) === null
                                   ? "Recorded"
                                   : sub.passed
                                     ? "Passed"
@@ -4385,6 +4310,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
                 </div>
               )}
             </div>
+            </>}
           </div>
         </div>
       )}
@@ -4410,11 +4336,10 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
                 </div>
               </div>
 
-              {publicationUncertain && <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">The last publication response could not be verified. Refresh this editor to check whether this link is accepting new responses and which version is live.</p>}
-              {!isPublished ? (
+              {!isPublished || publicationUncertain ? (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 space-y-3">
                   <h3 className="font-semibold text-gray-900">{publicationUncertain ? "Check publication before sharing" : "This quiz is not accepting new responses"}</h3>
-                  <p className="text-sm text-gray-700">{publicationUncertain ? "Your draft is retained. Refresh this editor to retrieve the confirmed publication state." : "Publish to open your public link and embeds. If you paused this quiz, publishing restores the same URL. Existing sessions, saved responses, and private result links are retained."}</p>
+                  <p className="text-sm text-gray-700">{publicationUncertain ? "Use Check live status above to verify your public link before sharing." : "Publish to open your public link and embeds. If you paused this quiz, publishing restores the same URL. Existing sessions, saved responses, and private result links are retained."}</p>
                   <div className="flex flex-wrap gap-3">
                     <button data-publication-action="publish" disabled={publishing || pausing || publicationUncertain} onClick={requestPublish} className="hq-primary disabled:opacity-50">{publishing ? "Publishing…" : "Publish and enable sharing"}</button>
                     <button onClick={() => void handlePreview()} disabled={previewing} className="hq-secondary">{previewing ? "Saving preview…" : "Preview privately"}</button>
@@ -4502,7 +4427,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
             </div>
 
             {/* Score & Tier Header */}
-            {!selectedSubmission.marketing && (
+            {!selectedSubmission.marketing && reportScore(selectedSubmission) !== null && (
               <div className="p-4 rounded-xl bg-gray-50 border border-gray-200/80 flex items-center justify-between">
                 <div>
                   <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block">
@@ -4523,7 +4448,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
                     {selectedSubmission.percentageScore}%
                   </span>
                   <span className="text-xs text-gray-400 font-mono ml-1">
-                    ({selectedSubmission.totalPointsEarned}/
+                    ({displayPoints(selectedSubmission.totalPointsEarned)}/
                     {selectedSubmission.totalPointsPossible} pts)
                   </span>
                 </div>
@@ -4557,7 +4482,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
                           : "bg-gray-200 text-gray-700"
                       }`}
                     >
-                      {g.earnedPoints} / {g.maxPoints} pts
+                      {displayPoints(g.earnedPoints)} / {g.maxPoints} pts
                     </span>
                   </div>
 

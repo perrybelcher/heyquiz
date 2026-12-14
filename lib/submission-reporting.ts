@@ -1,8 +1,15 @@
 import type { QuizSubmissionResult } from "./schema";
 
+/** Only shorten recurring fractions for display. Exports keep the saved value. */
+export function displayPoints(value: number): string {
+  return String(Number(value.toFixed(2)));
+}
+
 /** Raw grading defaults are not meaningful for ungraded or marketing results. */
 export function reportScore(result: Pick<QuizSubmissionResult, "marketing" | "totalPointsPossible" | "percentageScore">): number | null {
-  return result.marketing || result.totalPointsPossible <= 0 ? null : result.percentageScore;
+  const value = result.marketing?.kind === "scorecard" ? result.marketing.overallScore :
+    !result.marketing && result.totalPointsPossible > 0 ? result.percentageScore : null;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
 }
 export function reportOutcome(result: Pick<QuizSubmissionResult, "marketing" | "matchedTier">): string {
   return result.marketing?.title || result.matchedTier?.title || "";

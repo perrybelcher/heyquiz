@@ -35,6 +35,27 @@ test('knowledge partial credit, penalties and threshold boundaries are exact',()
  const f={...base,mode:'quiz',questions:[{...question('q1','multiselect'),options:[{id:'a',label:'A',isCorrect:true},{id:'b',label:'B',isCorrect:true},{id:'c',label:'C'}]}],settings:{passingScorePercentage:50},outcomeTiers:[{id:'low',title:'Low',minScorePercent:0,maxScorePercent:49},{id:'high',title:'High',minScorePercent:50,maxScorePercent:100}]};
  for(const [a,points] of [[[],0],[['a'],5],[['a','b'],10],[['a','c'],0],[['a','b','c'],5],[['a','a'],5]]){const r=grade(f,{q1:a});assert.equal(r.totalPointsEarned,points);assert.equal(r.passed,points>=5);assert.equal(r.matchedTier.id,points>=5?'high':'low');}
 });
+test('one-point choices and matrices retain fractional marks, penalties and tier boundaries',()=>{
+ const f={...base,mode:'quiz',settings:{passingScorePercentage:70},outcomeTiers:[{id:'low',minScorePercent:0,maxScorePercent:69},{id:'high',minScorePercent:70,maxScorePercent:100}]};
+ const choice={...question('q1','multiselect'),points:1,options:[{id:'a',isCorrect:true},{id:'b',isCorrect:true},{id:'c'}]};
+ for (const [q,partial,full] of [
+   [choice,['a'],['a','b']],
+   [{...question('q1','choice_matrix'),points:1,matrixAnswerKey:{first:'a',second:'b'}},{first:'a'},{first:'a',second:'b'}],
+   [{...question('q1','matrix_multiselect'),points:1,matrixAnswerKey:{first:['a','b'],second:['b']}},{first:['b','a']},{first:['a','b'],second:['b']}],
+ ]) {
+   const run=value=>grade({...f,questions:[q]},{q1:value});
+   const r=run(partial);
+   assert.deepEqual([r.totalPointsEarned,r.grading[0].earnedPoints,r.grading[0].isCorrect,r.percentageScore,r.passed,r.matchedTier.id],[0.5,0.5,false,50,false,'low']);
+   assert.equal(run(full).percentageScore,100);
+ }
+ const third={...choice,id:'q2',options:choice.options.map(o=>({...o,isCorrect:true}))};
+ const mixed=grade({...f,questions:[choice,third]},{q1:['a','b','c'],q2:['a']});
+ assert.equal(mixed.totalPointsEarned,0.5+1/3);
+ assert.equal(mixed.percentageScore,42);
+ const nearly=grade({...f,settings:{passingScorePercentage:100},questions:[choice,{...third,points:200}]},{q1:['a'],q2:['a','b','c']});
+ assert.equal(nearly.percentageScore,99);
+ assert.equal(nearly.passed,false);
+});
 test('known funnel reconciles totals, rates, consent, median, clicks and question exits',()=>{
  const now=Date.parse('2026-10-09T12:00:00Z'),startedAt=now-7200000;
  const rows=Array.from({length:10},(_,i)=>({id:'a'+i,payload:{form:base,startedAt,preview:false,analyticsVersion:1,reached:i<8?['q1','q2']:['q1'],lastQuestionId:i<8?'q2':'q1',lastSeenAt:i===9?now:startedAt,completed:i<6,completedAt:i<6?startedAt+(i+1)*10000:undefined,resultViewedAt:i<5?now-1000:undefined,offerClickedAt:i<2?now:undefined}}));

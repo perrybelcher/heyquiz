@@ -37,6 +37,7 @@ import {
 import { retainFlowAnswers } from "@/lib/flow-answer-state";
 import { quizThemeStyle } from "@/lib/theme-style";
 import QuestionField from "./QuestionField";
+import { displayPoints } from "@/lib/submission-reporting";
 import { playerPages } from "@/lib/player-pages";
 import MarketingResultCard from "./MarketingResultCard";
 import LeadCapture from "./LeadCapture";
@@ -82,6 +83,13 @@ export default function QuizPlayer({
     [busy, setBusy] = useState(false),
     [remaining, setRemaining] = useState<number | null>(null),
     [resumeDismissed, setResumeDismissed] = useState(false);
+  const pendingUploads = useRef(new Set<symbol>());
+  const [uploading, setUploading] = useState(false);
+  const trackUpload = useCallback((id: symbol, pending: boolean) => {
+    if (pending) pendingUploads.current.add(id);
+    else pendingUploads.current.delete(id);
+    setUploading(pendingUploads.current.size > 0);
+  }, []);
   const autoAdvanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   function cancelAutoAdvance() { if (autoAdvanceTimer.current) clearTimeout(autoAdvanceTimer.current); autoAdvanceTimer.current = null; }
   useEffect(() => () => cancelAutoAdvance(), []);
@@ -91,6 +99,10 @@ export default function QuizPlayer({
     latestAnswers.current = answers;
   }, [answers]);
   const active = session?.form || form;
+  const deadline = session?.form.settings.timerMinutes
+    ? session.startedAt + session.form.settings.timerMinutes * 60000
+    : null;
+  const frozenAnswers = useRef<Answers | null>(null);
   let path: ReturnType<typeof resolvePath>;
   try {
     path = resolvePath(active, answers);
@@ -195,7 +207,12 @@ export default function QuizPlayer({
   useEffect(() => { if (result) trackResult("result_view"); }, [result, trackResult]);
   const submit = useCallback(async (contact?: ContactInput | null) => {
     if (!session || inFlight.current) return;
-    if (session.form.capture?.enabled && session.form.capture.placement === "before_results" && contact === undefined) { setCapturing(true); return; }
+    if (!frozenAnswers.current && pendingUploads.current.size) return;
+    if (session.form.capture?.enabled && session.form.capture.placement === "before_results" && contact === undefined) {
+      setBusy(false);
+      setCapturing(true);
+      return;
+    }
     inFlight.current = true;
     setBusy(true);
     setError("");
@@ -205,7 +222,7 @@ export default function QuizPlayer({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           token: session.token, metaToken: await metaTokenFor(form.id), metaContext: freshMetaContext(form.id),
-          answers: retainFlowAnswers(session.form, latestAnswers.current),
+          answers: retainFlowAnswers(session.form, frozenAnswers.current ?? latestAnswers.current),
           contact,
         }),
       });
@@ -227,22 +244,22 @@ export default function QuizPlayer({
     }
   }, [session, form.id, storageKey]);
   useEffect(() => {
-    if (!session || result || !session.form.settings.timerMinutes) return;
-    const deadline =
-      session.startedAt + session.form.settings.timerMinutes * 60000;
-    let expired = false;
+    if (deadline === null || result || frozenAnswers.current) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = () => {
-      const value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      setRemaining(value);
-      if (value === 0 && !expired) {
-        expired = true;
+      const ms = Math.max(0, deadline - Date.now());
+      setRemaining(Math.ceil(ms / 1000));
+      if (ms === 0) {
+        cancelAutoAdvance();
+        frozenAnswers.current = latestAnswers.current;
         void submit();
+      } else {
+        timer = setTimeout(tick, Math.min(ms, 1000));
       }
     };
     tick();
-    const timer = setInterval(tick, 1000);
-    return () => clearInterval(timer);
-  }, [session, result, submit]);
+    return () => clearTimeout(timer);
+  }, [deadline, result, submit]);
   const autoStart = useEffectEvent(() => void start());
   useEffect(() => {
     if (skipWelcome && savedSession !== undefined && !resume && !session && !result && !error) {
@@ -294,7 +311,7 @@ export default function QuizPlayer({
   }
   async function next(nextAnswers: Answers = answers, freshChoice = false) {
     cancelAutoAdvance();
-    if (!q || inFlight.current || busy) return;
+    if (!q || inFlight.current || pendingUploads.current.size || busy || frozenAnswers.current) return;
     // Resolve with the newly selected value; React state may not have rendered yet.
     const nextPath = resolvePath(active, nextAnswers);
     const nextScreens = playerPages(active, nextPath.questions.filter(item => item.type !== "hidden"));
@@ -323,16 +340,18 @@ export default function QuizPlayer({
           }),
         });
         const data = await response.json();
+        if (frozenAnswers.current) return;
         if (!response.ok) throw new Error(data.error);
         if (data?.maxPoints > 0) {
           setFeedback(data);
           return;
         }
       } catch (e) {
+        if (frozenAnswers.current) return;
         setError(e instanceof Error ? e.message : "Feedback could not load.");
         return;
       } finally {
-        setBusy(false);
+        if (!frozenAnswers.current) setBusy(false);
       }
     }
     setFeedback(null);
@@ -343,6 +362,7 @@ export default function QuizPlayer({
   }
   function retake() {
     cancelAutoAdvance();
+    frozenAnswers.current = null;
     setFeedback(null);
     setSession(null);
     setCapturing(false); setContactDone(false);
@@ -430,7 +450,7 @@ export default function QuizPlayer({
                       <span className="text-3xl">%</span>
                     </div>
                     <p className="text-slate-500 mt-2">
-                      {result.totalPointsEarned} of {result.totalPointsPossible}{" "}
+                      {displayPoints(result.totalPointsEarned)} of {result.totalPointsPossible}{" "}
                       points
                     </p>
                   </div>
@@ -500,6 +520,13 @@ export default function QuizPlayer({
             }} /></div>}
             {contactDone && <p className="text-sm text-slate-500 mb-4">Your results are ready below.</p>}
             {!preview && session && <SaveResultLink formId={form.id} token={session.token}/>}
+          </section>
+        ) : remaining === 0 ? (
+          <section className="space-y-4 rounded-3xl border border-slate-200 bg-white p-8">
+            <h1 className="text-2xl font-semibold">Time’s up</h1>
+            <p role="status">{busy ? "Saving the answers you gave before time ran out…" : "Your answers are locked. Try submitting them again."}</p>
+            {error && <p role="alert" className="hq-error">{error}</p>}
+            {!busy && <button type="button" className="hq-primary" onClick={() => void submit()}>Retry submission</button>}
           </section>
         ) : review ? (
           <section className="bg-white rounded-3xl border border-slate-200 p-8">
@@ -577,7 +604,7 @@ export default function QuizPlayer({
                     return target < 0 ? null : (
                       <button
                         key={page.id}
-                        disabled={busy || target > index}
+                        disabled={busy || uploading || target > index}
                         className="hq-secondary"
                         onClick={() => {
                           cancelAutoAdvance();
@@ -602,9 +629,10 @@ export default function QuizPlayer({
                     {!displayTypes.has(field.type) && <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600 mb-3">{grouped ? "" : `Question ${questionPosition}`}{field.required ? " · Required" : ""}</p>}
                     <Title className="text-2xl font-semibold tracking-tight leading-tight mb-3">{field.title}</Title>
                     {field.description && <p className="text-slate-500 leading-relaxed mb-5">{field.description}</p>}
-                    {!["heading", "banner"].includes(field.type) && <QuestionField q={field} value={answers[field.id]} answers={answers} token={session?.token || ""} onChange={value => {
+                    {!["heading", "banner"].includes(field.type) && <QuestionField onUploadChange={trackUpload} q={field} value={answers[field.id]} answers={answers} token={session?.token || ""} onChange={value => {
+                      if (frozenAnswers.current || (deadline !== null && Date.now() >= deadline)) return;
                       cancelAutoAdvance();
-                      const updated = retainFlowAnswers(active, { ...answers, [field.id]: value });
+                      const updated = retainFlowAnswers(active, { ...latestAnswers.current, [field.id]: value });
                       latestAnswers.current = updated;
                       setFeedback(null); setAnswers(updated); setError("");
                       if (!grouped && singleTypes.has(field.type) && value && !validationError(field, value)) {
@@ -634,7 +662,7 @@ export default function QuizPlayer({
                   <div className="flex justify-between items-center mt-9 pt-6 border-t border-slate-100">
                     <button
                       className="hq-secondary"
-                      disabled={screenIndex === 0 || busy}
+                      disabled={screenIndex === 0 || busy || uploading}
                       onClick={() => {
                         cancelAutoAdvance();
                         setFeedback(null);
@@ -646,7 +674,7 @@ export default function QuizPlayer({
                     </button>
                     {(grouped || !singleTypes.has(q.type) || feedback || answers[q.id] || !q.required) ? <button
                       className="hq-primary"
-                      disabled={busy}
+                      disabled={busy || uploading}
                       onClick={() => void next()}
                     >
                       {busy

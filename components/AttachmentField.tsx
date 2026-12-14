@@ -5,6 +5,7 @@ import { record, text } from "@/lib/engine";
 export default function AttachmentField({
   value,
   onChange,
+  onUploadChange,
   token,
   imageOnly = false,
   audio = false,
@@ -12,6 +13,7 @@ export default function AttachmentField({
 }: {
   value: unknown;
   onChange: (v: unknown) => void;
+  onUploadChange?: (id: symbol, pending: boolean) => void;
   token: string;
   imageOnly?: boolean;
   audio?: boolean;
@@ -25,20 +27,40 @@ export default function AttachmentField({
     parts = useRef<Blob[]>([]),
     input = useRef<HTMLInputElement>(null);
   const file = record(value);
+  const pending = useRef<symbol | null>(null);
   useEffect(
     () => () => {
+      if (pending.current) onUploadChange?.(pending.current, false);
+      pending.current = null;
+      if (recorder.current) recorder.current.onstop = null;
       stream.current?.getTracks().forEach((t) => t.stop());
     },
-    [],
+    [onUploadChange],
   );
-  async function upload(blob: File) {
+  function begin() {
+    const id = Symbol();
+    pending.current = id;
+    onUploadChange?.(id, true);
+    return id;
+  }
+  function finish(id: symbol) {
+    if (pending.current !== id) return;
+    pending.current = null;
+    onUploadChange?.(id, false);
+    setBusy(false);
+  }
+  async function upload(blob: File, recordingId?: symbol) {
+    if (pending.current && pending.current !== recordingId) return;
+    const id = recordingId ?? begin();
     setError("");
     if (blob.size > Math.min(limit, 10) * 1024 * 1024) {
       setError(`Choose a file up to ${Math.min(limit, 10)} MB.`);
+      finish(id);
       return;
     }
     if (imageOnly && !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(blob.type)) {
       setError("Choose a PNG, JPEG, WebP or GIF image. Text documents are not images.");
+      finish(id);
       return;
     }
     setBusy(true);
@@ -46,22 +68,29 @@ export default function AttachmentField({
       const body = new FormData();
       body.set("file", blob);
       body.set("token", token);
-      const res = await fetch("/api/media", { method: "POST", body });
+      const res = await fetch("/api/media", { method: "POST", body, signal: AbortSignal.timeout(90000) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      onChange(data);
+      if (pending.current === id) onChange(data);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Upload failed. Try again.");
     } finally {
-      setBusy(false);
+      finish(id);
     }
   }
   async function start() {
+    if (pending.current) return;
+    const id = begin();
+    setBusy(true);
     try {
       setError("");
       stream.current = await navigator.mediaDevices.getUserMedia({
         audio: true,
       });
+      if (pending.current !== id) {
+        stream.current.getTracks().forEach(t => t.stop());
+        return;
+      }
       const mime = ["audio/webm", "audio/ogg", "audio/mp4"].find((t) =>
         MediaRecorder.isTypeSupported(t),
       );
@@ -83,11 +112,15 @@ export default function AttachmentField({
             `voice-response.${type.includes("ogg") ? "ogg" : type.includes("mp4") ? "mp4" : "webm"}`,
             { type },
           ),
+          id,
         );
       };
       recorder.current.start();
+      setBusy(false);
       setRecording(true);
     } catch {
+      stream.current?.getTracks().forEach(t => t.stop());
+      finish(id);
       setError(
         "Microphone access is unavailable. Allow access or upload an audio file.",
       );
@@ -98,6 +131,7 @@ export default function AttachmentField({
       <input
         ref={input}
         type="file"
+        disabled={busy || recording}
         className="sr-only"
         aria-label={
           audio ? "Upload audio" : imageOnly ? "Upload image" : "Upload file"
@@ -111,6 +145,7 @@ export default function AttachmentField({
         }
         onChange={(e) => {
           if (e.target.files?.[0]) void upload(e.target.files[0]);
+          e.target.value = "";
         }}
       />
       {file.id ? (
@@ -152,7 +187,7 @@ export default function AttachmentField({
           className="rounded-2xl border-2 border-dashed border-slate-200 p-8 text-center bg-slate-50"
         >
           <UploadCloud className="mx-auto mb-3 text-indigo-500" />
-          <p className="font-medium">
+          <p className="font-medium" role="status">
             {busy
               ? "Uploading your file…"
               : audio
