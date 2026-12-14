@@ -347,6 +347,7 @@ export const EndingPageConfigSchema: z.ZodType<EndingPageConfig> = z.object({
 });
 
 export interface FormSettings {
+  skipWelcome?: boolean;
   presentation?: "question" | "page";
   showProgressBar?: boolean;
   progressBarMode?: "percentage" | "bar_only" | "steps" | "pages" | "questions" | "none";
@@ -362,6 +363,7 @@ export interface FormSettings {
 }
 
 export const FormSettingsSchema: z.ZodType<FormSettings> = z.object({
+  skipWelcome: z.boolean().optional(),
   presentation: z.enum(["question", "page"]).optional(),
   showProgressBar: z.boolean().optional(),
   progressBarMode: z

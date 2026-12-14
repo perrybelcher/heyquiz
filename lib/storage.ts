@@ -134,7 +134,7 @@ export async function publishForm(form: FormSchemaType, owner: string) {
   const choiceProblems = choiceQuestionProblems(form);
   if (choiceProblems.length) throw new ValidationError(choiceProblems.map(problem => problem.message).join(" "));
   validateMarketing(form, true);
-  validateLanding(form.coverPage, true);
+  validateLanding(form.coverPage, !form.settings.skipWelcome);
   // A later title/brand edit can make previously valid token-expanded copy too
   // long. Keep the draft editable, but preserve the last valid public snapshot.
   if (form.resultEmailCopy !== undefined) {

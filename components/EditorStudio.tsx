@@ -1915,7 +1915,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
                           : "bg-gray-100 text-gray-600"
                       }`}
                     >
-                      {form.coverPage?.enabled ? "ON" : "OFF"}
+                      {form.settings.skipWelcome ? "SKIPPED" : form.coverPage?.enabled ? "ON" : "OFF"}
                     </span>
                   </button>
 
@@ -3618,7 +3618,7 @@ export default function EditorStudio({ initialForm, guest = false, initiallyPubl
                       Cover Screen
                     </span>
                     <span className="text-[10px] text-gray-400">
-                      Welcome hero before questions
+                      {form.settings.skipWelcome ? "Opens on the first question" : "Welcome hero before questions"}
                     </span>
                   </div>
                   <button

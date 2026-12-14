@@ -2,6 +2,7 @@
 import {
   useState,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useCallback,
@@ -141,10 +142,12 @@ export default function QuizPlayer({
       ? "After your final answer, you’ll continue to contact details."
       : "Choosing an answer submits your response.";
   }
-  const savedSession = useSyncExternalStore(
+  const skipWelcome = form.settings.skipWelcome;
+  // Wait for browser storage before starting a new attempt on hydration.
+  const savedSession = useSyncExternalStore<string | null | undefined>(
     () => () => {},
     () => { try { return sessionStorage.getItem(storageKey); } catch { return null; } },
-    () => null,
+    () => undefined,
   );
   const resume = useMemo(() => {
     if (!savedSession || resumeDismissed) return null;
@@ -155,7 +158,7 @@ export default function QuizPlayer({
       return null;
     }
   }, [savedSession, resumeDismissed, loadedAt]);
-  const tokenForStart = useLandingVisit({ target: embedRoot, formId: form.id, preview, embed, experimentId, experimentToken, landingVisible: !session && !result && !resume, resumeStorageKey: resumeDismissed ? undefined : storageKey });
+  const tokenForStart = useLandingVisit({ target: embedRoot, formId: form.id, preview, embed, experimentId, experimentToken, landingVisible: !skipWelcome && !session && !result && !resume, resumeStorageKey: resumeDismissed ? undefined : storageKey });
   useEffect(() => {
     if (!session || result) return;
     try {
@@ -240,20 +243,27 @@ export default function QuizPlayer({
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [session, result, submit]);
+  const autoStart = useEffectEvent(() => void start());
+  useEffect(() => {
+    if (skipWelcome && savedSession !== undefined && !resume && !session && !result && !error) {
+      autoStart();
+    }
+  }, [skipWelcome, savedSession, resume, session, result, error]);
+
   async function start() {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setError("");
     try {
-      const visitToken = await tokenForStart();
+      const visitToken = skipWelcome ? undefined : await tokenForStart();
       const res = await fetch(`/api/forms/${form.id}/start`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ preview, experimentToken, metaToken: await metaTokenFor(form.id), ...(visitToken ? { visitToken } : {}), ...(!preview ? { attribution: collectStartAttribution(window.location.href, document.referrer) } : {}) }),
         }),
         data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      if (!res.ok) throw new Error(data.error || "Could not start.");
       const initial: Answers = {};
       const params = new URLSearchParams(location.search);
       for (const question of data.form
@@ -346,33 +356,40 @@ export default function QuizPlayer({
     try { sessionStorage.removeItem(storageKey); } catch {}
   }
   const theme = quizThemeStyle(active.theme);
+  const showBrand = active.theme.logoUrl || active.theme.brandName?.trim() || !active.theme.hidePippiBranding;
+  const showTimer = remaining !== null && session && !result;
   return (
     <div ref={embedRoot} data-quiz-embed={embed ? "true" : undefined} className={`hq-player flex flex-col ${embed ? "flex-none" : "min-h-screen"}`} style={theme}>
-      <header className="min-h-20 gap-4 border-b border-slate-200/70 flex flex-wrap items-center justify-between px-5 py-4 sm:px-10" style={{backgroundColor: active.theme.cardColor || "#ffffff"}}>
-        <div className="min-w-0 max-w-[65%]">
+      {(showBrand || preview || showTimer) && <header className="gap-2 border-b border-slate-200/70 flex flex-wrap items-center px-5 py-2 sm:px-10" style={{backgroundColor: active.theme.cardColor || "#ffffff"}}>
+        {showBrand && <div className="min-w-0 max-w-[65%]">
           {active.theme.logoUrl ? <img src={active.theme.logoUrl} alt={active.theme.logoAlt?.trim() || active.theme.brandName?.trim() || "Quiz logo"} className="max-w-full object-contain object-left" style={{height: active.theme.logoHeight || 40}} />
-            : active.theme.brandName ? <span className="block break-words text-xl font-semibold" style={{fontFamily:theme["--hq-heading-font"]}}>{active.theme.brandName}</span>
-            : !active.theme.hidePippiBranding ? <img src="/pippi-logo.svg" alt="pippi" className="h-7" /> : <span className="sr-only">{active.title}</span>}
-          {(active.theme.logoUrl || active.theme.brandName) && !active.theme.hidePippiBranding && <span className="mt-1 block text-[10px] opacity-60">Powered by Pippi</span>}
-        </div>
-        <div className="flex items-center gap-4 text-xs text-slate-500">
+            : active.theme.brandName?.trim() ? <span className="block break-words text-xl font-semibold" style={{fontFamily:theme["--hq-heading-font"]}}>{active.theme.brandName}</span>
+            : <img src="/pippi-logo.svg" alt="pippi" className="h-7" />}
+          {(active.theme.logoUrl || active.theme.brandName?.trim()) && !active.theme.hidePippiBranding && <span className="mt-1 block text-[10px] opacity-60">Powered by Pippi</span>}
+        </div>}
+        {(preview || showTimer) && <div className="ml-auto flex items-center gap-4 text-xs text-slate-500">
           {preview && (
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 text-amber-700 px-3 py-1.5">
               <Eye size={13} /> Preview · responses aren’t saved
             </span>
           )}
-          {remaining !== null && session && !result && (
+          {showTimer && (
             <span className="flex gap-1.5 items-center font-mono">
               <Clock size={14} />
               {Math.floor(remaining / 60)}:
               {String(remaining % 60).padStart(2, "0")}
             </span>
           )}
-        </div>
-      </header>
-      <main className={`w-full ${!session && !result ? "max-w-5xl" : "max-w-3xl"} mx-auto px-5 py-12 sm:py-20 flex-1`}>
+        </div>}
+      </header>}
+      <main className={`w-full ${!session && !result ? "max-w-5xl" : "max-w-3xl"} mx-auto px-5 pt-4 sm:pt-6 pb-12 flex-1`}>
         {!session && !result ? (
-          <QuizLanding form={active} busy={busy} error={error} onStart={() => void start()}
+          skipWelcome && !resume ? (
+            error ? <div className="space-y-4">
+              <p role="alert" className="hq-error">{error}</p>
+              <button type="button" className="hq-primary" disabled={busy} onClick={() => void start()}>Try again</button>
+            </div> : <p role="status">Preparing…</p>
+          ) : <QuizLanding form={active} busy={busy} error={error} onStart={() => void start()}
             resume={resume ? { label: resume.result ? "View your results" : "Resume your response", onResume: () => {
               setSession(resume);
               if (resume.result) setResult(resume.result);
@@ -531,7 +548,7 @@ export default function QuizPlayer({
           <section>
             {active.settings.showProgressBar !== false &&
               active.settings.progressBarMode !== "none" && (
-                <div className="mb-8">
+                <div className="mb-5">
                   {progressMode !== "bar_only" && <div className="flex justify-between text-xs text-slate-500 mb-3">
                     <span>
                       {active.pages?.find((p) => p.id === q?.pageId)?.title ||
@@ -638,7 +655,7 @@ export default function QuizPlayer({
                           ? lastScreen ? active.settings.showReviewBeforeSubmit ? "Review answers" : "Finish" : "Continue"
                         : !grouped && active.settings.feedbackMode === "immediate" &&
                             !feedback
-                          ? multiSelectQuestion ? "Continue" : "Check answer"
+                          ? "Continue"
                           : lastScreen
                             ? active.settings.showReviewBeforeSubmit
                               ? "Review answers"
